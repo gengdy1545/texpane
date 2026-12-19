@@ -11,6 +11,8 @@ TeXPane discovers LaTeX projects only inside the current Orca workspace. It does
 - **No project detected** shows **Choose main file** when the workspace contains readable `.tex` files. Pick a file and click **Use this file**. Its parent directory becomes the project. After adding files, click **Scan again**.
 - **Incomplete scan** leaves the selection to you and warns that some results may be missing.
 
+An open editor stays associated with its first identified workspace path. After switching projects, open the target file in the new project to use preview and navigation there.
+
 Selecting a project switches the project controls, main file, outline, word count, diagnostics and compilation settings to that project. Each project keeps its own settings and compilation consent. Choosing or changing a project does not trust it or enable compilation. For a remote workspace, connect first; TeXPane then discovers projects inside the connected workspace. See [remote workspaces](remote-development.md).
 
 ### Choose a main file

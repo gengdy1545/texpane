@@ -2,6 +2,10 @@
 
 ## 0.2.0 (Unreleased)
 
+- Keep external edits recoverable during browser saves and keep drafts open when changing the build target. Browser settings now default to `~/.texpane/browser`. Users of the old shared default must enable compilation again for trusted projects.
+- Keep browser sessions separate across ports, preserve Orca document bindings across project switches and isolate nested workspace folders in VS Code.
+- Ignore navigation from an outdated PDF or closed preview, and use the same include resolution order for the outline and word counts.
+
 - Connect a paired Linux workspace from the Orca sidebar. TeXPane verifies the SSH destination and starts a temporary service only after you click **Connect**. Compilation requires separate consent.
 - Keep your project, preview and settings when switching sidebars or returning to a connected workspace. Idle background sessions close after 30 minutes.
 - Choose a LaTeX project inside the active workspace. Open **Main file** to select a detected root or browse for another `.tex` file, even when only one root was detected.

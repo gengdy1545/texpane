@@ -2,17 +2,16 @@
 
 # TeXPane
 
-> **0.2.0 is in development.** For a published build, see [the latest release](https://github.com/gengdy1545/texpane/releases/latest). To try the features described here, [build from source](docs/getting-started.md#build-from-source).
-
 Write LaTeX with a live PDF beside your source. Compile locally or on a remote project host and jump between files and pages with SyncTeX. TeXPane runs as an Orca plugin, a VS Code extension and a standalone browser workspace.
 
-Start with [Orca Desktop](docs/getting-started.md#orca-desktop), [VS Code](docs/vscode.md#install) or the [browser workspace](docs/browser-workspace.md#install-the-server).
+- **Install the published Orca plugin for local projects.** Download the [v0.1.0 ZIP](https://github.com/gengdy1545/texpane/releases/download/v0.1.0/texpane-0.1.0-orca.zip), verify it against [the release checksums](https://github.com/gengdy1545/texpane/releases/download/v0.1.0/SHA256SUMS) and [add the extracted folder in Orca](docs/getting-started.md#published-orca-plugin).
+- **Try 0.2.0 from source.** This version is in development. Follow the instructions for [Orca Desktop and managed SSH](docs/getting-started.md#orca-desktop), [VS Code](docs/vscode.md#install) or the [standalone browser workspace](docs/browser-workspace.md#install-the-server).
 
 ![TeXPane showing the showcase example note beside its LaTeX source](plugin/screenshots/cover.png)
 
 TeXPane finds your main document, builds on save and keeps the last good PDF if a build fails. The outline, diagnostics and separate counts for English words and Chinese characters are available in each host.
 
-Try the [showcase example](examples/texpane), an English two-page multi-file document built with pdfLaTeX.
+For a first build, copy the entire [showcase folder](examples/texpane), including `texpane-note.sty`, `sections/` and `figures/`. Open the copy as your project and compile `main.tex` with pdfLaTeX. You should see two pages.
 
 ## Host requirements
 
@@ -23,6 +22,8 @@ Try the [showcase example](examples/texpane), an English two-page multi-file doc
 | Browser workspace | Node.js 24 or newer and TeX on the project host, plus the server archive. | [Browser workspace](docs/browser-workspace.md) |
 
 The [user guide](docs/user-guide.md) and [configuration](docs/configuration.md) cover the shared editor controls.
+
+[Report a problem](https://github.com/gengdy1545/texpane/issues/new?template=bug_report.md) with a small example and the first error after removing private details. Use [private reporting](SECURITY.md) for security concerns.
 
 ## Packages
 

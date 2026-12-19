@@ -52,7 +52,7 @@ The server prints the project root, state directory and a complete launch URL.
 ```text
 TeXPane is running
 Project /absolute/path/to/project
-State directory /home/user/.texpane
+State directory /home/user/.texpane/browser
 Open http://127.0.0.1:43127/#token=...
 Press Ctrl+C to stop.
 ```
@@ -65,17 +65,17 @@ The server accepts the following options.
 | --- | --- |
 | `--project <directory>` | Project root to serve. Required. |
 | `--port <port>` | Loopback port. The default `0` selects a free port automatically. |
-| `--state-dir <path>` | Settings, build output and logs. The default is `~/.texpane`. |
+| `--state-dir <path>` | Settings, build output and logs. The default is `~/.texpane/browser`. |
 | `--no-watch` | Disable file watching. |
 | `--json` | Print startup data including the token for automation. Keep the output private. |
 
-Keep the state directory outside the project and private. The state directory persists across restarts until you remove it.
+Keep the state directory outside the project and private. The state directory persists across restarts until you remove it. The new default keeps browser settings separate from Orca. If you used the old shared default, choose your settings and enable compilation again for trusted projects.
 
 ## Open the browser workspace
 
 On the project host, open the printed launch URL directly in a browser. The page exchanges the fragment token for an HttpOnly session cookie and clears the fragment from the address bar. Keep the full URL and token private.
 
-In **Build settings**, choose the main document and engine, then turn on **Enable compilation** only for a trusted project. The browser workspace provides the source editor, PDF preview, **Compile**, **Stop**, **Refresh** and **Save** controls. It saves source files through the server API. If a file changed on disk, review the conflict notice and choose **Reload from disk** or **Overwrite disk copy**. Use **Go to PDF →** and double-click PDF text to move between source and PDF.
+In **Build settings**, choose the main document and engine, then turn on **Enable compilation** only for a trusted project. Changing the main document sets the build target and leaves your current file and draft in place. The browser workspace provides the source editor, PDF preview, **Compile**, **Stop**, **Refresh** and **Save** controls. It saves source files through the server API. If a file changed on disk, review the conflict notice and choose **Reload from disk** or **Overwrite disk copy**. Use **Go to PDF →** and double-click PDF text to move between source and PDF.
 
 ## Use from another computer over SSH
 
@@ -99,6 +99,8 @@ The server speaks HTTP on loopback only. It has no TLS and no multi-user authent
 The state directory contains settings, build output and logs. Keep it private and outside the project. Review [the trust model](../SECURITY.md) before enabling compilation. TeX runs with shell escape disabled and `latexmk` startup files ignored. These flags do not sandbox untrusted TeX, which can still read files available to the project host user.
 
 ## Troubleshooting
+
+If a save conflicts with another editor, copy your draft somewhere safe before reloading. A concurrent write during replacement can leave a hidden file ending in `.tmp.previous` beside the source. Compare it with the current file before retrying.
 
 | Message or symptom | What to check |
 | --- | --- |

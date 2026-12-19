@@ -63,7 +63,7 @@ Click **Disconnect** to stop the temporary service and close the tunnel immediat
 | **Could not open the SSH connection to the remote host.**, **Could not start the TeXPane service on the remote host.** or **The managed SSH connection timed out. Try again.** | Check that the Orca SSH target reaches the host, the host key is trusted, the OpenSSH configuration is safe and Node.js is available. Retry. Each attempt starts a new temporary service on a new random port. |
 | **Connected, but the project couldn’t be loaded.** | Click **Reload project** to retry the read over the existing connection. If Orca is still opening the workspace, wait for it to finish first. |
 | **Connection interrupted. Reconnecting…** | TeXPane retries the event stream while the SSH session is alive. If the tunnel or service exits, check the host and click **Connect** to start a new session. |
-| **Connection cancelled.** | The attempt was cancelled before it completed. Click **Connect** again. |
+| **Connection cancelled.** | Click **Retry** to check the environment again. If the environment picker is still visible, you can select another entry. Review the target and click **Connect** to confirm the new attempt. |
 | **The remote service is not TeXPane.**, **The remote TeXPane version does not match this plugin.** or **The remote TeXPane service rejected this connection. Try again.** | Use the matching plugin and remote service versions. Click **Disconnect** if needed, then **Connect** again to start a fresh temporary service. |
 | Compilation is disabled, or enabling compilation is requested first. | Enable compilation in the sidebar for a trusted remote project. Check that TeX tools are installed on the project host. Managed sessions return to disabled after reconnect. |
 

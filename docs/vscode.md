@@ -2,15 +2,13 @@
 
 TeXPane 0.2.0 is also a VS Code extension (`gengdy1545.texpane`) for local folders and VS Code Remote SSH workspaces. It runs in the workspace extension host, so project files and TeX tools stay on the machine that holds the project. VS Code Remote SSH uses VS Code's own remote connection. For Orca remote workspaces see [remote workspaces](remote-development.md). For browser editing see [browser workspace](browser-workspace.md).
 
-![VS Code showing the showcase example LaTeX source and compiled PDF preview in separate editor groups, with SyncTeX highlighting between source and PDF](images/vscode-synctex.png)
-
 ## First use
 
-Open a trusted folder containing your LaTeX project and open a `.tex` file.
+After [installing the preview VSIX](#install), open a trusted folder containing your LaTeX project and open a `.tex` file. Press **F1** to open the Command Palette (命令面板) for each command.
 
-1. Run **TeXPane: Toggle Compilation** once and confirm for this trusted project.
-2. Run **TeXPane: Compile**.
-3. Run **TeXPane: Open Preview**. Compilation alone does not open the preview.
+1. Run **TeXPane: Toggle Compilation** (切换编译开关) once and confirm for this trusted project.
+2. Run **TeXPane: Compile** (编译).
+3. Run **TeXPane: Open Preview** (打开预览). Compilation alone does not open the preview.
 4. Open the **LaTeX Outline** view in Explorer. It has no separate activity bar icon; if it is hidden, run **View: Open View** and choose **LaTeX Outline**.
 
 Main-file detection, `pdflatex` and **On save** are the defaults. Use **TeXPane: Select Main File**, **TeXPane: Select Compile Engine** and **TeXPane: Select Compile Mode** to change them.
@@ -60,7 +58,7 @@ TeX runs through `latexmk` with SyncTeX enabled, shell escape disabled, startup 
 
 ## Open a project and build
 
-Each workspace folder is treated as a project root. Folders that resolve to the same canonical root share one project. Open a folder containing your LaTeX project and open a `.tex` file. For a first build, copy the [showcase example](../examples/texpane), an English two-page multi-file document built with pdfLaTeX. With more than one project, commands that need a project use the active file's project or prompt you to choose one.
+Each workspace folder is treated as a project root. If you add a subfolder as another root on the same host, it owns its main file, compilation consent and automatic builds. Saving there does not trigger a parent build. Folders that resolve to the same canonical root share one project. Open a folder containing your LaTeX project and open a `.tex` file. For a first build, copy the [showcase example](../examples/texpane), an English two-page multi-file document built with pdfLaTeX. With more than one project, commands that need a project use the active file's project or prompt you to choose one.
 
 All commands are in the Command Palette under the **TeXPane** category.
 
@@ -94,6 +92,10 @@ Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Click the zoom perc
 - **Reverse SyncTeX.** Double-click text in the PDF to jump to the source line and column in VS Code. **Go to source** uses the current reading position. If no position is available, TeXPane asks you to double-click text in the PDF.
 
 Both directions need a successful build with SyncTeX data and the `synctex` tool on the workspace host. If the PDF has changed since the last build, compile again and retry. Cross-file jumps open the target `.tex` file in VS Code at the matching line.
+
+![VS Code showing the showcase example LaTeX source and compiled PDF preview in separate editor groups, with SyncTeX highlighting between source and PDF](images/vscode-synctex.png)
+
+The highlight links a source line to its PDF text. The highlighted paragraph describes Orca. In VS Code, run **TeXPane: Open Preview** after compiling.
 
 ### Diagnostics
 
