@@ -1204,6 +1204,12 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 }""", timeout=6000)
                 flow.shot(main_page, "00-editor-open.png")
 
+                # Returning to a local Manual tab must re-read its generation even
+                # when the periodic automatic-build lease is disabled.
+                rpc_before_resume = len(host.state()["rpc"])
+                main_page.evaluate("window.dispatchEvent(new Event('focus'))")
+                flow.wait_new_rpc("texpane.getState", rpc_before_resume, timeout=8)
+
                 # ---- first compile through the editor UI ----
                 rpc_before_compile = len(host.state()["rpc"])
                 main_page.locator("#compileBtn[aria-label=Compile]").click(timeout=20000)
@@ -1563,6 +1569,28 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                     log("CJK_OK XeLaTeX Chinese-only canvas has rendered ink")
                 else:
                     log("CJK_SKIPPED requires XeLaTeX, kpsewhich, ctex and Fandol")
+
+                # The same frame must never migrate to a duplicate main in a sibling project.
+                duplicate = project / "other"
+                duplicate.mkdir()
+                shutil.copyfile(project / "main.tex", duplicate / "main.tex")
+                refreshed = host.rpc("texpane.refresh", {})
+                assert "other" in refreshed["selection"]["projects"]
+                panel = {"id": "texpane-panel-test", "surface": "panel", "contributionId": "texpane-panel"}
+                workspace_id = host.state()["workspaceId"]
+                selected = host.rpc("texpane.selectProject", {
+                    "workspaceId": workspace_id, "directory": "other", "generation": refreshed["selection"]["generation"],
+                }, panel=panel)
+                main_page.wait_for_selector('#app[data-binding="none"]', timeout=15000)
+                assert main_page.locator("#compileBtn").is_disabled()
+                assert not main_page.locator(".pdf-page canvas").count()
+                host.rpc("texpane.selectProject", {
+                    "workspaceId": workspace_id, "directory": ".", "generation": selected["selection"]["generation"],
+                }, panel=panel)
+                main_page.wait_for_selector('#app[data-binding="unique"]', timeout=15000)
+                main_page.wait_for_function("() => !document.querySelector('#compileBtn').disabled")
+                assert (project / "main.tex").read_bytes() == (duplicate / "main.tex").read_bytes()
+                log("BINDING_OK duplicate main stayed unbound until the original project returned")
 
                 # ---- bridge limits and browser cleanliness ----
                 limits = flow.check_clean_network_and_bridge()

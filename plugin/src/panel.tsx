@@ -565,7 +565,9 @@ function cancelManaged(): void {
   managedAbort?.abort();
   managedAbort = null;
   set(managedBusyAtom, null);
-  if (busy === 'discover') {
+  // A cancelled connection consumes the candidate. An interrupted inspection
+  // still has a valid environment picker and can inspect another choice.
+  if (busy !== 'inspect') {
     managedToken = null;
     clearManagedInputs();
     const token = read(remoteTargetTokenAtom);

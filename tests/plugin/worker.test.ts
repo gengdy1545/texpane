@@ -1871,6 +1871,32 @@ esac
     expect(unchanged.selection).toMatchObject({ directory: 'a', generation: 2 });
   });
 
+  it('keeps an identical document pinned across A to B to A without consuming B jumps', async () => {
+    const project = path.join(tmp, 'duplicates');
+    const content = '\\documentclass{article}\n\\begin{document}Same\\end{document}\n';
+    for (const dir of ['a', 'b']) await writeText(project, dir + '/main.tex', content);
+    const workspaceId = 'ws-duplicates';
+    workspaces.push({ id: workspaceId, kind: 'folder', path: project, name: 'duplicates', hostId: 'local' });
+    activeWorkspaceId = workspaceId;
+    const input = { workspaceId, fingerprint: computeFingerprint(content) };
+    const select = (directory: string, generation: number) =>
+      call('texpane.selectProject', { workspaceId, directory, generation });
+    await call('texpane.getState', { workspaceId });
+    await select('a', 1);
+    expect(await call('texpane.editorInit', input)).toMatchObject({ match: 'unique', path: 'main.tex' });
+    const pinned = { ...input, expectedPath: 'a/main.tex' };
+    await select('b', 2);
+    await call('texpane.reveal', { workspaceId, generation: 3, file: 'main.tex', line: 2, column: 0 });
+    expect(await call('texpane.editorInit', pinned)).toMatchObject({
+      match: 'none',
+      path: null,
+      pendingGoto: null
+    });
+    expect(await call('texpane.editorInit', input)).toMatchObject({ match: 'unique', pendingGoto: { line: 2 } });
+    await select('a', 3);
+    expect(await call('texpane.editorInit', pinned)).toMatchObject({ match: 'unique', path: 'main.tex' });
+  });
+
   it('selects nested projects, prefixes editor.open once and clears stale state across A to B to A', async () => {
     const nestedRoot = path.join(tmp, 'nested');
     const texA = '\\documentclass{article}\n\\begin{document}\n\\section{Alpha}\nAlpha\n\\end{document}\n';

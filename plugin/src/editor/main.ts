@@ -76,6 +76,9 @@ let bindRetry: number | undefined;
 let checkingConnection = false;
 let stateReadFailed = false;
 let currentPath: string | null = null;
+// Orca keeps saving this document through its original host session, even when
+// the sidebar selects another project with an identical source file.
+let confirmedWorkspacePath: string | undefined;
 /** Workspace this frame is pinned to; once known it never falls back to the focused workspace. */
 let pinnedWorkspaceId: string | null = null;
 /** Active workspace for requests; null while unavailable/disconnected/unbound. */
@@ -370,7 +373,7 @@ function describeBuildStatus(state: PluginState | null): BuildStatusView {
       detail: t('Enable compilation in the sidebar.')
     };
   if (pdf || state.compile.status === 'success') {
-    return { kind: 'success', label: t('Compiled'), detail: t('The preview is up to date.') };
+    return { kind: 'success', label: t('Compiled'), detail: t('Preview of the last successful build.') };
   }
   if (!state.mainFile)
     return { kind: 'error', label: t('No main document'), detail: t('Choose a main document in the sidebar.') };
@@ -832,6 +835,7 @@ async function bindDocument(attempt = 0): Promise<void> {
     try {
       init = await request<EditorInitResult>('texpane.editorInit', {
         workspaceId: requestedWorkspace,
+        expectedPath: confirmedWorkspacePath,
         fingerprint
       });
     } catch (err) {
@@ -901,7 +905,14 @@ async function bindDocument(attempt = 0): Promise<void> {
       return;
     }
 
-    if (init.match === 'none') {
+    const directory = init.selection?.directory;
+    const matchedPath =
+      init.match === 'unique' && init.path && directory
+        ? directory === '.'
+          ? init.path
+          : `${directory}/${init.path}`
+        : undefined;
+    if (init.match === 'none' || (confirmedWorkspacePath && confirmedWorkspacePath !== matchedPath)) {
       // Orca exposes focused workspace metadata, not the document path. Never show
       // another project's PDF or allow builds when the buffer did not match.
       workspaceId = null;
@@ -932,6 +943,7 @@ async function bindDocument(attempt = 0): Promise<void> {
     setPdfFallback(null);
     setBindingState(init.match);
     if (init.match === 'unique' && init.path) {
+      confirmedWorkspacePath ??= matchedPath;
       currentPath = init.path;
       setBindNotice(null);
     } else if (init.match === 'ambiguous') {
@@ -1354,10 +1366,10 @@ async function bootstrap(): Promise<void> {
     if (!workspaceId && pinnedWorkspaceId) {
       if (isRemoteDisconnected()) void checkConnection();
       else void bindDocument();
-    } else if (remoteWorkspace) {
+    } else if (workspaceId) {
+      // A manual local session can also be reaped while hidden. Reconcile on
+      // resume without keeping that session alive on the periodic timer.
       void refreshState();
-    } else {
-      renew();
     }
     scheduleEditorLocation();
   };

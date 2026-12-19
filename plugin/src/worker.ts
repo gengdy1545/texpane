@@ -1634,6 +1634,26 @@ export default function activate(orca: WorkerOrca): void {
         };
       }
       matches = await backend.locateByFingerprint(fingerprint);
+      if (input.expectedPath !== undefined) {
+        const directory = selection.directory;
+        matches = matches.filter(file => joinWorkspacePath(directory, file) === input.expectedPath);
+        if (!matches.length) {
+          // A background tab from another project must not consume its jump or
+          // replace the active editor location with a same-content match.
+          return {
+            path: null,
+            match: 'none',
+            ambiguous: [],
+            mainFile: state.mainFile,
+            workspace: backend.name,
+            workspaceId: backend.workspaceId,
+            local: backend.kind === 'local',
+            pendingGoto: null,
+            selection,
+            code: 'document_mismatch'
+          };
+        }
+      }
       backend.ensureCurrent();
     } catch (err) {
       const code = (err as { code?: string })?.code;

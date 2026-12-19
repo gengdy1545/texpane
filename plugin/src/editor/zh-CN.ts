@@ -54,7 +54,7 @@ export const zhCN = {
   'Compilation disabled': '未启用编译',
   'Enable compilation in the sidebar.': '在侧栏打开“启用编译”。',
   Compiled: '已编译',
-  'The preview is up to date.': 'PDF 预览与当前源码一致。',
+  'Preview of the last successful build.': '当前预览来自上次成功编译。',
   'No main document': '未找到主文件',
   'Choose a main document in the sidebar.': '在侧栏选择项目主文件后才能编译。',
   'Compile to preview the PDF.': '点击编译按钮生成 PDF。',

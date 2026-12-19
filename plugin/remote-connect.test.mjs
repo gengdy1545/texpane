@@ -793,7 +793,7 @@ test('remote panel cancels an environment inspection without losing the picker a
   }
 });
 
-test('remote panel cancels an in-flight connection and keeps the confirmation for another attempt', async () => {
+test('remote panel cancels an in-flight connection and requires a fresh candidate for retry', async () => {
   const connectInputs = [];
   const discoverInputs = [];
   let resolveConnect;
@@ -808,7 +808,10 @@ test('remote panel cancels an in-flight connection and keeps the confirmation fo
       'texpane.remoteStatus': () => idleStatus(),
       'texpane.managedDiscover': input => {
         discoverInputs.push(input);
-        return confirmResult({ environment: 'Build machine · build-host' });
+        return confirmResult({
+          environment: 'Build machine · build-host',
+          candidateToken: attempt === 0 ? CANDIDATE_TOKEN : 'candidate-token-retry'
+        });
       },
       'texpane.managedConnect': input => {
         connectInputs.push(input);
@@ -839,8 +842,8 @@ test('remote panel cancels an in-flight connection and keeps the confirmation fo
     await flush();
     let tree = JSON.stringify(view.tree());
     assert.equal(view.find({ type: 'Spinner' }), null);
-    assert.match(tree, /Build machine · build-host/);
-    assertSingleConnect(view);
+    assert.doesNotMatch(tree, /Build machine · build-host/);
+    assert.ok(view.find({ type: 'Button', text: 'Retry' }));
 
     connected = true;
     resolveConnect(connectedStatus({ environment: 'Build machine · build-host' }));
@@ -851,15 +854,19 @@ test('remote panel cancels an in-flight connection and keeps the confirmation fo
     tree = JSON.stringify(view.tree());
     assert.equal(view.find({ text: 'Disconnect' }), null);
     assert.equal(view.find({ type: 'Select', label: 'Main file' }), null);
-    assert.match(tree, /Build machine · build-host/);
-    assertSingleConnect(view);
+    assert.doesNotMatch(tree, /Build machine · build-host/);
+    assert.ok(view.find({ type: 'Button', text: 'Retry' }));
 
+    await view.press({ type: 'Button', text: 'Retry' });
+    await waitFor(() => buttonTexts(view).includes('Connect'));
+    assert.equal(discoverInputs.length, 2);
+    assert.equal(connectInputs.length, 1);
     await view.press({ type: 'Button', text: 'Connect' });
     await waitFor(() => view.find({ text: 'Disconnect' }));
     await flush();
     assert.deepEqual(connectInputs, [
       { targetToken: TARGET_TOKEN, candidateToken: CANDIDATE_TOKEN, approved: true },
-      { targetToken: TARGET_TOKEN, candidateToken: CANDIDATE_TOKEN, approved: true }
+      { targetToken: TARGET_TOKEN, candidateToken: 'candidate-token-retry', approved: true }
     ]);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);

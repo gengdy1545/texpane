@@ -81,6 +81,8 @@ export interface EditorConnection {
 }
 
 export interface EditorInitInput extends WorkspaceRequest {
+  /** First confirmed workspace-relative path for the lifetime of this document frame. */
+  expectedPath?: string;
   fingerprint: DocumentFingerprint;
 }
 
