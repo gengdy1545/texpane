@@ -63,6 +63,7 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
       );
     }
 
+    await writeFile(path.join(root, 'packages', '.DS_Store'), 'ignored metadata');
     await mkdir(path.join(root, 'vscode'), { recursive: true });
     for (const file of ['package.json', 'package.nls.json', 'package.nls.zh-cn.json', '.vscodeignore']) {
       await cp(path.join(repoRoot, 'vscode', file), path.join(root, 'vscode', file));

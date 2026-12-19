@@ -1,3 +1,4 @@
+import { verifyWorkspaceVersions } from './workspace-versions.mjs';
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -108,10 +109,7 @@ export async function verifyVscodeManifest(manifest, { baseRoot = root } = {}) {
   assert(manifest && typeof manifest === 'object', 'Missing VS Code extension manifest');
   const pkg = await readJson(path.join(baseRoot, 'package.json'));
   const pluginManifest = await readJson(path.join(baseRoot, 'plugin', 'orca-plugin.json'));
-  for (const item of await readdir(path.join(baseRoot, 'packages'))) {
-    const workspace = await readJson(path.join(baseRoot, 'packages', item, 'package.json'));
-    assert(workspace.version === pkg.version, 'Version mismatch in ' + item);
-  }
+  await verifyWorkspaceVersions(baseRoot, pkg.version);
   assert(manifest.name === extensionName, 'Extension name must be ' + extensionName);
   assert(manifest.publisher === publisher, 'Extension publisher must be ' + publisher);
   assert(`${manifest.publisher}.${manifest.name}` === extensionId, 'Extension ID must be ' + extensionId);

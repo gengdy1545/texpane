@@ -1,3 +1,4 @@
+import { verifyWorkspaceVersions } from './workspace-versions.mjs';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,10 +32,7 @@ export async function verifyLayout(dir) {
   const target = path.resolve(dir);
   const manifest = await json(path.join(target, 'orca-plugin.json'));
   const pkg = await json(path.join(root, 'package.json'));
-  for (const item of await readdir(path.join(root, 'packages'))) {
-    const workspace = await json(path.join(root, 'packages', item, 'package.json'));
-    if (workspace.version !== pkg.version) throw new Error('Version mismatch in ' + item);
-  }
+  await verifyWorkspaceVersions(root, pkg.version);
   if (manifest.version !== pkg.version || manifest.license !== pkg.license || !pkg.license) {
     throw new Error('Plugin and package versions or licenses differ');
   }

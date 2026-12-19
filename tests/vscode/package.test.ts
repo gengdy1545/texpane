@@ -40,6 +40,7 @@ describe('VS Code extension manifest and localization', () => {
     expect(manifest.main).toBe('./dist/extension.cjs');
     expect(manifest.icon).toBe('icon.png');
     expect(manifest.extensionKind).toEqual(['workspace']);
+    expect(manifest.activationEvents).toContain('workspaceContains:**/*.tex');
     expect(manifest.browser).toBeUndefined();
     expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
     expect(manifest.capabilities.virtualWorkspaces.supported).toBe(false);
@@ -137,6 +138,21 @@ describe('VS Code build and official vsce packaging', () => {
 
   afterAll(async () => {
     await fixture.cleanup();
+  });
+
+  it('ignores Finder metadata while requiring valid, matching package versions', async () => {
+    const manifest = await readJson(path.join(fixture.root, 'vscode', 'package.json'));
+    const options = { baseRoot: fixture.root };
+    await verifyVscodeManifest(manifest, options);
+    const extra = path.join(fixture.root, 'packages', 'extra');
+    await mkdir(extra);
+    try {
+      await expect(verifyVscodeManifest(manifest, options)).rejects.toThrow(/package.json/);
+      await writeFile(path.join(extra, 'package.json'), JSON.stringify({ version: '0.0.0' }));
+      await expect(verifyVscodeManifest(manifest, options)).rejects.toThrow(/Version mismatch in extra/);
+    } finally {
+      await rm(extra, { recursive: true, force: true });
+    }
   });
 
   it('builds the CJS host and browser IIFE webview with embedded PDF.js assets', async () => {
