@@ -6,9 +6,12 @@
         "scripts/*.mjs",
         "tests/browser/*.{js,mjs}",
         "tests/plugin/*.test.ts",
+        "tests/vscode/*.test.ts",
         "plugin/*.test.mjs",
         "plugin/src/panel.tsx",
-        "plugin/src/editor/main.ts"
+        "plugin/src/editor/main.ts",
+        "vscode/src/extension.ts",
+        "vscode/src/webview/main.ts"
       ],
       "project": [
         "benchmarks/*.mjs",
@@ -16,7 +19,9 @@
         "tests/**/*.{js,mjs,ts}",
         "plugin/**/*.{ts,tsx,mjs}",
         "!plugin/dist/**",
-        "!plugin/.orca/**"
+        "!plugin/.orca/**",
+        "vscode/**/*.ts",
+        "!vscode/dist/**"
       ]
     },
     "packages/*": {

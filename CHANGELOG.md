@@ -6,6 +6,9 @@
 - Keep your project, preview and settings when switching sidebars or returning to a connected workspace. Idle background sessions close after 30 minutes.
 - Choose a LaTeX project inside the active workspace. Open **Main file** to select a detected root or browse for another `.tex` file, even when only one root was detected.
 - Run the browser workspace locally or through an SSH tunnel with the standalone server archive. The server keeps its own settings and compilation permissions.
+- VS Code extension for local folders and Remote SSH workspaces, running in the normal workspace extension host with no separate server or tunnel. It provides side-by-side PDF preview, two-way SyncTeX, diagnostics, the LaTeX Outline view in Explorer and bilingual word counts.
+- VS Code Workspace Trust and separate per-project compilation consent. TeXPane is disabled in Restricted Mode, compilation stays off until explicitly confirmed, and settings and consent are stored per workspace host and project root.
+- Build a reproducible `texpane-X.Y.Z.vsix` and verify it against the same checksum file as the Orca and server archives. Release tags contain only the Orca plugin. Publishing to the VS Code Marketplace is a separate step.
 - A single English showcase project in `examples/texpane` walks through a first build, source navigation and remote setup with pdfLaTeX. The plugin cover and theme screenshots show the showcase example. Simplified Chinese interface and word count support remain, with Chinese XeLaTeX coverage in the isolated tests.
 
 ## 0.1.0

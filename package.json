@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "LaTeX editing, compilation and PDF preview for Orca and the browser, locally or on a remote project host.",
+  "description": "LaTeX editing, compilation and PDF preview for Orca, VS Code and the browser, locally or on a remote project host.",
   "workspaces": [
     "packages/*"
   ],
@@ -12,9 +12,13 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:vscode": "node scripts/build-vscode.mjs",
+    "package:vscode": "node scripts/package-vscode.mjs",
+    "check:vscode": "node scripts/check-vscode-package.mjs",
+    "test:vscode": "vitest run tests/vscode",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:unit": "vitest run packages/core/test packages/editor/test tests/plugin packages/server/test/server.test.ts",
+    "test:unit": "vitest run packages/core/test packages/editor/test tests/plugin tests/vscode packages/server/test/server.test.ts",
     "dev:web": "node scripts/watch-web.mjs",
     "start": "node dist/server/texpane-server.mjs",
     "plugin:package": "node scripts/package-plugin.mjs",
@@ -32,7 +36,7 @@
     "bench:pdf": "python3 benchmarks/pdf.py",
     "test:coverage": "vitest run --coverage",
     "test:orca": "node scripts/validate-plugin.mjs --full",
-    "release:check": "TEXPANE_REQUIRE_TEX=1 TEXPANE_PLUGIN_CHECK=1 npm run verify && node scripts/stage-plugin.mjs --built && node scripts/validate-plugin.mjs --staged && node benchmarks/project.mjs --check && npm run test:e2e"
+    "release:check": "TEXPANE_REQUIRE_TEX=1 TEXPANE_PLUGIN_CHECK=1 npm run verify && node scripts/stage-plugin.mjs --built && node scripts/validate-plugin.mjs --staged && npm run package:vscode && npm run check:vscode && node benchmarks/project.mjs --check && npm run test:e2e"
   },
   "devDependencies": {
     "@codemirror/commands": "6.8.1",
@@ -44,7 +48,9 @@
     "@eslint/js": "10.0.1",
     "@lezer/highlight": "1.2.5",
     "@types/node": "24.19.5",
+    "@types/vscode": "1.150.0",
     "@vitest/coverage-v8": "4.1.12",
+    "@vscode/vsce": "4.1.1",
     "chokidar": "4.0.3",
     "esbuild": "0.25.10",
     "eslint": "10.17.0",
@@ -58,6 +64,11 @@
     "vitest": "4.1.12"
   },
   "license": "MIT",
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.18"
+    }
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/gengdy1545/texpane.git"

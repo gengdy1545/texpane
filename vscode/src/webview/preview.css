@@ -1,0 +1,356 @@
+/* TeXPane VS Code preview webview. All colors come from VS Code theme variables. */
+
+:root {
+  color-scheme: light dark;
+  --tp-fg: var(--vscode-foreground, #1f2328);
+  --tp-muted: var(--vscode-descriptionForeground, #6e7781);
+  --tp-bg: var(--vscode-editor-background, #ffffff);
+  --tp-panel: var(--vscode-sideBar-background, var(--vscode-editor-background, #f6f6f6));
+  --tp-border: var(--vscode-panel-border, var(--vscode-editorGroup-border, rgba(128, 128, 128, 0.35)));
+  --tp-accent: var(--vscode-focusBorder, #007acc);
+  --tp-hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
+  --tp-danger: var(--vscode-editorError-foreground, #dc2626);
+  --tp-warn-bg: var(--vscode-editorWarning-background, rgba(245, 158, 11, 0.14));
+  --tp-error-bg: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.12));
+  --tp-info-bg: color-mix(in srgb, var(--tp-accent) 12%, transparent);
+  --tp-pdf-bg: var(--vscode-editorWidget-background, color-mix(in srgb, var(--tp-bg) 86%, var(--tp-fg)));
+  --tp-sync-target-bg: rgba(253, 230, 138, 0.55);
+  --tp-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  --tp-font: var(--vscode-font-family, system-ui, -apple-system, sans-serif);
+  --tp-font-size: var(--vscode-font-size, 13px);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--tp-bg);
+  color: var(--tp-fg);
+  font-family: var(--tp-font);
+  font-size: var(--tp-font-size);
+}
+
+.preview-app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 0;
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--tp-border);
+  background: var(--tp-panel);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.toolbar-start {
+  flex: 0 1 auto;
+}
+
+.toolbar-end {
+  flex: 0 1 auto;
+  gap: 4px;
+}
+
+.spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.icon-btn,
+.zoom-label {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tp-fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.icon-btn:hover:not(:disabled),
+.zoom-label:hover:not(:disabled) {
+  background: var(--tp-hover);
+}
+
+.icon-btn:focus-visible,
+.zoom-label:focus-visible {
+  outline: 2px solid var(--tp-accent);
+  outline-offset: -1px;
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.zoom-label {
+  min-width: 46px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-indicator {
+  padding: 0 4px;
+  color: var(--tp-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.load-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tp-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner,
+.notice {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--tp-border);
+  color: var(--tp-fg);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.banner {
+  background: var(--tp-warn-bg);
+}
+
+.banner[data-tone='error'] {
+  background: var(--tp-error-bg);
+  border-left: 3px solid var(--tp-danger);
+}
+
+.banner[data-tone='info'] {
+  background: var(--tp-info-bg);
+}
+
+.notice {
+  background: var(--tp-error-bg);
+  border-left: 3px solid var(--tp-danger);
+}
+
+.notice[data-tone='info'] {
+  background: var(--tp-info-bg);
+  border-left-color: var(--tp-accent);
+}
+
+.pdf-pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--tp-pdf-bg);
+  overflow: hidden;
+}
+
+.pdf-container {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: safe center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 24px;
+  overflow: auto;
+  outline: none;
+}
+
+.pdf-container:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--tp-accent);
+}
+
+.pdf-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 320px;
+  margin: auto;
+  padding: 24px;
+  color: var(--tp-muted);
+  line-height: 1.6;
+  text-align: center;
+}
+
+.pdf-placeholder-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 52px;
+  border: 1.5px solid var(--tp-border);
+  border-radius: 5px;
+  background: var(--tp-panel);
+  color: var(--tp-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pdf-placeholder-text.error {
+  color: var(--tp-danger);
+}
+
+.pdf-page {
+  position: relative;
+  flex: none;
+  background: #ffffff;
+  box-shadow: var(--tp-shadow);
+  overflow: hidden;
+}
+
+.pdf-canvas {
+  display: block;
+}
+
+.pdf-sync-target {
+  position: absolute;
+  border-radius: 3px;
+  background: var(--tp-sync-target-bg);
+  box-shadow: 0 0 0 1px rgba(180, 130, 0, 0.45);
+  pointer-events: none;
+  mix-blend-mode: multiply;
+  animation: tp-sync-target-fade 1.8s ease-out forwards;
+}
+
+@keyframes tp-sync-target-fade {
+  0% {
+    opacity: 1;
+  }
+
+  55% {
+    opacity: 0.9;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+/* High-contrast themes: visible page frames and highlight outlines. */
+body.vscode-high-contrast .pdf-page,
+body.vscode-high-contrast-light .pdf-page {
+  border: 1px solid var(--vscode-contrastBorder, currentColor);
+}
+
+body.vscode-high-contrast .pdf-sync-target,
+body.vscode-high-contrast-light .pdf-sync-target {
+  outline: 2px solid var(--vscode-contrastActiveBorder, currentColor);
+  background: var(--vscode-editor-findMatchHighlightBackground, #ffea00);
+}
+
+body.vscode-high-contrast .icon-btn:focus-visible,
+body.vscode-high-contrast .zoom-label:focus-visible,
+body.vscode-high-contrast-light .icon-btn:focus-visible,
+body.vscode-high-contrast-light .zoom-label:focus-visible {
+  outline: 2px solid var(--vscode-contrastActiveBorder, currentColor);
+}
+
+/* Compact toolbars in narrow panels. */
+@media (max-width: 460px) {
+  .toolbar {
+    min-height: 32px;
+    gap: 2px;
+    padding: 4px 5px;
+  }
+
+  .toolbar-group {
+    gap: 2px;
+  }
+
+  .pdf-container {
+    padding: 10px 10px 20px;
+  }
+}
+
+@media (max-width: 360px) {
+  .zoom-label {
+    min-width: 38px;
+    font-size: 11px;
+  }
+
+  .icon-btn,
+  .zoom-label {
+    min-width: 23px;
+    height: 24px;
+    padding: 0 2px;
+  }
+
+  .page-indicator {
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-sync-target {
+    animation: none;
+    opacity: 0.7;
+  }
+}

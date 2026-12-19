@@ -1,0 +1,329 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// @ts-expect-error - the packaging helpers are plain ESM scripts without declaration files.
+const layout = await import('../../scripts/vscode-layout.mjs');
+const {
+  commandIds,
+  extensionId,
+  files,
+  referencedNlsKeys,
+  stageVscode,
+  verifyVscodeLayout,
+  verifyVscodeManifest,
+  verifyVscodeNls,
+  verifyVscodeNlsFiles,
+  verifyVsixArchive,
+  verifyVsixLayout,
+  vsixExtensionFiles,
+  vsixName,
+  vsixRootEntries
+} = layout as Record<string, any>;
+import { createVscodeFixture, repoRoot, runFixtureScript, type VscodeFixture } from './package-fixture.ts';
+
+const readJson = async (file: string) => JSON.parse(await readFile(file, 'utf8'));
+const digest = async (file: string) =>
+  createHash('sha256')
+    .update(await readFile(file))
+    .digest('hex');
+
+describe('VS Code extension manifest and localization', () => {
+  it('declares the approved extension identity, host placement and capabilities', async () => {
+    const manifest = await readJson(path.join(repoRoot, 'vscode', 'package.json'));
+    await verifyVscodeManifest(manifest);
+    expect(`${manifest.publisher}.${manifest.name}`).toBe('gengdy1545.texpane');
+    expect(`${manifest.publisher}.${manifest.name}`).toBe(extensionId);
+    expect(manifest.version).toBe('0.2.0');
+    expect(manifest.main).toBe('./dist/extension.cjs');
+    expect(manifest.icon).toBe('icon.png');
+    expect(manifest.extensionKind).toEqual(['workspace']);
+    expect(manifest.browser).toBeUndefined();
+    expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
+    expect(manifest.capabilities.virtualWorkspaces.supported).toBe(false);
+    expect(manifest.contributes.commands.map((item: { command: string }) => item.command)).toEqual(commandIds);
+    expect(manifest.contributes.views.explorer).toEqual([{ id: 'texpane.outline', name: '%view.outline.name%' }]);
+    for (const forbidden of ['keybindings', 'languages', 'grammars', 'customEditors', 'configurationDefaults']) {
+      expect(manifest.contributes[forbidden]).toBeUndefined();
+    }
+    expect(manifest.dependencies).toBeUndefined();
+  });
+
+  it('keeps complete English and Simplified Chinese manifest catalogs', async () => {
+    const result = await verifyVscodeNls(repoRoot);
+    const manifest = await readJson(path.join(repoRoot, 'vscode', 'package.json'));
+    const referenced = [...referencedNlsKeys(manifest)].sort();
+    expect(referenced).toEqual(Object.keys(result.english).sort());
+    expect(Object.keys(result.chinese).sort()).toEqual(Object.keys(result.english).sort());
+    expect(result.english['command.openPreview.title']).not.toBe(result.chinese['command.openPreview.title']);
+    expect(result.english['view.outline.name']).not.toBe(result.chinese['view.outline.name']);
+    expect(result.chinese['command.openPreview.title']).toBe('打开预览');
+    expect(result.english['capabilities.untrustedWorkspaces.description']).toContain('Restricted Mode');
+    expect(result.chinese['capabilities.untrustedWorkspaces.description']).toContain('受限模式');
+  });
+
+  it('rejects trust, takeover, keybinding and identity regressions', async () => {
+    const base = await readJson(path.join(repoRoot, 'vscode', 'package.json'));
+    const mutate = async (change: (manifest: any) => void) => {
+      const manifest = structuredClone(base);
+      change(manifest);
+      await expect(verifyVscodeManifest(manifest)).rejects.toThrow();
+    };
+    await mutate(manifest => (manifest.capabilities.untrustedWorkspaces.supported = 'limited'));
+    await mutate(manifest => (manifest.capabilities.virtualWorkspaces.supported = 'limited'));
+    await mutate(manifest => (manifest.contributes.keybindings = [{ command: 'texpane.compile', key: 'ctrl+b' }]));
+    await mutate(manifest => (manifest.contributes.languages = [{ id: 'tex', extensions: ['.tex'] }]));
+    await mutate(
+      manifest => (manifest.contributes.customEditors = [{ viewType: 'texpane.editor', selector: [] }])
+    );
+    await mutate(manifest => (manifest.contributes.configurationDefaults = { 'latex-workshop.latex.tools': [] }));
+    await mutate(manifest => (manifest.extensionKind = ['ui']));
+    await mutate(manifest => (manifest.publisher = 'someone-else'));
+    await mutate(manifest => (manifest.version = '9.9.9'));
+    await mutate(manifest => manifest.contributes.commands.pop());
+    await mutate(manifest => (manifest.main = './dist/extension.js'));
+    await mutate(manifest => (manifest.dependencies = { 'left-pad': '1.0.0' }));
+  });
+
+  it('rejects incomplete or misleading localization catalogs', async () => {
+    const manifest = await readJson(path.join(repoRoot, 'vscode', 'package.json'));
+    const english = await readJson(path.join(repoRoot, 'vscode', 'package.nls.json'));
+    const chinese = await readJson(path.join(repoRoot, 'vscode', 'package.nls.zh-cn.json'));
+    const mutate = (change: (en: Record<string, string>, zh: Record<string, string>) => void) => {
+      const en = structuredClone(english);
+      const zh = structuredClone(chinese);
+      change(en, zh);
+      return () => verifyVscodeNlsFiles(manifest, en, zh);
+    };
+    expect(mutate((_en, zh) => delete zh['command.compile.title'])).toThrow();
+    expect(mutate(en => (en['command.compile.title'] = ''))).toThrow();
+    expect(
+      mutate((en, zh) => {
+        en['command.forwardSync.title'] = 'Sync {0} to {1}';
+        zh['command.forwardSync.title'] = '同步到 PDF';
+      })
+    ).toThrow();
+    expect(mutate(en => (en['command.compile.title'] = 'Official compile'))).toThrow();
+    expect(
+      mutate((en, zh) => {
+        en.extra = 'Extra';
+        zh.extra = '额外';
+      })
+    ).toThrow();
+  });
+
+  it('uses the .vscodeignore file as an explicit allowlist', async () => {
+    const ignore = await readFile(path.join(repoRoot, 'vscode', '.vscodeignore'), 'utf8');
+    const patterns = ignore
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line && !line.startsWith('#'));
+    expect(patterns[0]).toBe('**');
+    expect(patterns.slice(1).map(line => line.replace(/^!/, ''))).toEqual(files);
+    expect(files).not.toContain('package-lock.json');
+    expect(files.some((file: string) => file.startsWith('src/') || file.includes('node_modules'))).toBe(false);
+  });
+});
+
+describe('VS Code build and official vsce packaging', () => {
+  let fixture: VscodeFixture;
+  let firstDigest = '';
+
+  beforeAll(async () => {
+    fixture = await createVscodeFixture();
+  });
+
+  afterAll(async () => {
+    await fixture.cleanup();
+  });
+
+  it('builds the CJS host and browser IIFE webview with embedded PDF.js assets', async () => {
+    const result = runFixtureScript(fixture, 'build-vscode.mjs');
+    expect(result.output).toContain('Built the VS Code extension host and webview');
+    expect(result.status).toBe(0);
+
+    const dist = path.join(fixture.root, 'vscode', 'dist');
+    const host = await readFile(path.join(dist, 'extension.cjs'), 'utf8');
+    expect(host).toContain('require("vscode")');
+    expect(host).toContain('registerCommand');
+    expect(host).toContain('activate: () => activate');
+    expect(host).toContain('deactivate: () => deactivate');
+
+    const preview = await readFile(path.join(dist, 'preview.js'), 'utf8');
+    const cmap = Buffer.from('FIXTURE-CMAP-BYTES').toString('base64');
+    const font = Buffer.from('FIXTURE-FONT-BYTES').toString('base64');
+    expect(preview).toContain(cmap);
+    expect(preview).toContain(font);
+    expect(preview).not.toContain('new Function(');
+    expect(preview).toContain('WorkerMessageHandler');
+    expect(await readFile(path.join(dist, 'preview.css'), 'utf8')).toBe('body { color: #222; }\n');
+
+    const notices = await readFile(path.join(dist, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
+    expect(notices).toContain('TeXPane third-party notices');
+    expect(notices).toContain('pdfjs-dist 4.10.38');
+    expect(notices).toContain('Synthetic PDF.js license');
+    expect(notices).toContain('Synthetic Foxit font license');
+    expect(notices).toContain('disabled dynamic compilation');
+  });
+
+  it('rejects a PDF.js build with an unreviewed dynamic-code site', async () => {
+    const blocked = await createVscodeFixture({ pdfCsp: 'changed' });
+    try {
+      const result = runFixtureScript(blocked, 'build-vscode.mjs');
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain('Review PDF.js CSP support');
+    } finally {
+      await blocked.cleanup();
+    }
+  });
+
+  it('validates the staged allowlist and rejects stray files or symlinks', async () => {
+    await stageVscode({ baseRoot: fixture.root });
+    const stage = path.join(fixture.root, 'dist', 'vscode-stage');
+    await verifyVscodeLayout(stage, { baseRoot: fixture.root });
+    await writeFile(path.join(stage, 'secret.txt'), 'do not ship');
+    await expect(verifyVscodeLayout(stage, { baseRoot: fixture.root })).rejects.toThrow(/allowlist/);
+    await unlink(path.join(stage, 'secret.txt'));
+    await symlink(path.join(fixture.root, 'LICENSE'), path.join(stage, 'extra-link'));
+    await expect(verifyVscodeLayout(stage, { baseRoot: fixture.root })).rejects.toThrow(/symlink/);
+    await unlink(path.join(stage, 'extra-link'));
+    await verifyVscodeLayout(stage, { baseRoot: fixture.root });
+  });
+
+  it('rejects symlinked packaging inputs', async () => {
+    const linked = await createVscodeFixture();
+    try {
+      const result = runFixtureScript(linked, 'build-vscode.mjs');
+      expect(result.status).toBe(0);
+      const readme = path.join(linked.root, 'vscode', 'README.md');
+      await unlink(readme);
+      await symlink(path.join(linked.root, 'LICENSE'), readme);
+      await expect(stageVscode({ baseRoot: linked.root })).rejects.toThrow(/Missing or invalid VSIX input/);
+    } finally {
+      await linked.cleanup();
+    }
+  });
+
+  it('packages the allowlisted VSIX with official vsce and verifies the archive', async () => {
+    const result = runFixtureScript(fixture, 'package-vscode.mjs', ['--built']);
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain('Packaged TeXPane 0.2.0 VSIX');
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    expect((await stat(archive)).isFile()).toBe(true);
+    firstDigest = await digest(archive);
+
+    const info = await verifyVsixArchive(archive, { baseRoot: fixture.root, expectedVersion: '0.2.0' });
+    expect(info.version).toBe('0.2.0');
+    const entries = execFileSync('unzip', ['-Z1', archive], { encoding: 'utf8' })
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .sort();
+    expect(entries).toEqual([...vsixRootEntries, ...vsixExtensionFiles()].sort());
+    for (const entry of entries) {
+      expect(entry.startsWith('/')).toBe(false);
+      expect(entry.split('/')).not.toContain('..');
+      expect(entry).not.toContain('node_modules');
+      expect(entry).not.toMatch(/\.(?:ts|map|env)$/);
+    }
+
+    const check = runFixtureScript(fixture, 'check-vscode-package.mjs');
+    expect(check.status).toBe(0);
+    expect(check.output).toContain('VS Code extension package check passed: gengdy1545.texpane 0.2.0');
+  });
+
+  it('writes no machine paths into the archive and verifies SHA256SUMS when present', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const unpacked = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-test-'));
+    try {
+      execFileSync('unzip', ['-q', archive, '-d', unpacked]);
+      for (const entry of [...vsixRootEntries, ...vsixExtensionFiles()]) {
+        if (entry.endsWith('icon.png')) continue;
+        const data = await readFile(path.join(unpacked, entry), 'utf8');
+        expect(data).not.toContain(fixture.root);
+        expect(data).not.toContain('\u0000');
+      }
+      expect((await lstat(path.join(unpacked, 'extension', 'icon.png'))).isSymbolicLink()).toBe(false);
+    } finally {
+      await rm(unpacked, { recursive: true, force: true });
+    }
+    const sumsFile = path.join(fixture.root, 'dist', 'release', 'SHA256SUMS');
+    const staleSums = `${'0'.repeat(64)}  ${vsixName('0.2.0')}\n`;
+    await writeFile(sumsFile, staleSums);
+    // Standalone packaging beside an older release's sums must stay reliable and leave them intact.
+    const stale = runFixtureScript(fixture, 'check-vscode-package.mjs');
+    expect(stale.status, stale.output).toBe(0);
+    expect(stale.output).toContain('Ignoring stale SHA256SUMS entry');
+    expect(await readFile(sumsFile, 'utf8')).toBe(staleSums);
+    const bad = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
+    expect(bad.status).not.toBe(0);
+    expect(bad.output).toContain('SHA256SUMS digest mismatch');
+    await writeFile(sumsFile, `${firstDigest}  ${vsixName('0.2.0')}\n`);
+    const good = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
+    expect(good.status).toBe(0);
+    await unlink(sumsFile);
+    const missing = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
+    expect(missing.status).not.toBe(0);
+    expect(missing.output).toContain('Missing SHA256SUMS');
+  });
+
+  it('produces reproducible VSIX bytes across rebuilds and timestamp changes', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const css = path.join(fixture.root, 'vscode', 'src', 'webview', 'preview.css');
+    const later = new Date(Date.now() + 3_600_000);
+    const { utimes } = await import('node:fs/promises');
+    await utimes(css, later, later);
+    const rebuilt = runFixtureScript(fixture, 'package-vscode.mjs');
+    expect(rebuilt.status).toBe(0);
+    expect(await digest(archive)).toBe(firstDigest);
+  });
+
+  it('produces identical VSIX bytes from a different checkout path', async () => {
+    const second = await createVscodeFixture();
+    try {
+      const result = runFixtureScript(second, 'package-vscode.mjs');
+      expect(result.status, result.output).toBe(0);
+      const secondArchive = path.join(second.root, 'dist', 'release', vsixName('0.2.0'));
+      expect(await digest(secondArchive)).toBe(firstDigest);
+    } finally {
+      await second.cleanup();
+    }
+  });
+
+  it('produces identical VSIX bytes across time zones and umasks', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    for (const [tz, umask] of [
+      ['Asia/Shanghai', '077'],
+      ['America/New_York', '022']
+    ]) {
+      const result = runFixtureScript(fixture, 'package-vscode.mjs', ['--built'], { env: { TZ: tz }, umask });
+      expect(result.status, result.output).toBe(0);
+      expect(await digest(archive), `${tz} umask ${umask}`).toBe(firstDigest);
+    }
+    // Staged entries keep the pinned 0644 mode regardless of the umask; vsce's own
+    // in-memory entries use yazl's fixed 0664 default.
+    const modes = [
+      ...execFileSync('unzip', ['-Z', '-v', archive], { encoding: 'utf8' }).matchAll(/\((\d+) octal\)/g)
+    ].map(match => match[1]);
+    expect(modes.length).toBeGreaterThan(0);
+    expect(new Set(modes)).toEqual(new Set(['100644', '100664']));
+    // README is rewritten by vsce in memory; every other staged entry keeps its pinned 0644 mode.
+    expect(modes.filter(mode => mode === '100644').length).toBeGreaterThanOrEqual(files.length - 1);
+  });
+
+  it('rejects an archive with an extra file', async () => {
+    const source = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const dir = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-extra-'));
+    try {
+      execFileSync('unzip', ['-q', source, '-d', dir]);
+      await writeFile(path.join(dir, 'extension', 'src.ts'), 'export {};\n');
+      await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow(/allowlist/);
+      await unlink(path.join(dir, 'extension', 'src.ts'));
+      await mkdir(path.join(dir, 'unused'));
+      await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -13,7 +13,7 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["node"],
+    "types": ["node", "vscode"],
     "baseUrl": ".",
     "paths": {
       "@texpane/core": ["packages/core/src/index.ts"],
@@ -30,7 +30,9 @@
     "plugin/src/**/*.ts",
     "plugin/src/**/*.tsx",
     "tests/plugin/**/*.ts",
-    "tests/helpers/**/*.ts"
+    "tests/helpers/**/*.ts",
+    "vscode/src/**/*.ts",
+    "tests/vscode/**/*.ts"
   ],
-  "exclude": ["node_modules", "dist", "plugin/dist"]
+  "exclude": ["node_modules", "dist", "plugin/dist", "vscode/dist"]
 }

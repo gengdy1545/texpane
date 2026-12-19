@@ -1,6 +1,6 @@
 # Remote workspaces
 
-The Orca plugin connects an Orca Desktop workspace to a project on another machine through managed SSH. For browser editing on a project host see [browser workspace](browser-workspace.md).
+The Orca plugin connects an Orca Desktop workspace to a project on another machine through managed SSH. For browser editing on a project host see [browser workspace](browser-workspace.md); for VS Code Remote SSH workspaces see [VS Code](vscode.md).
 
 ## Prerequisites
 

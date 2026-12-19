@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildServer, buildWeb } from './build.mjs';
 import { bundledDependencies, thirdPartyNotices } from './notices.mjs';
+import { packageVscode } from './package-vscode.mjs';
 import { files, root, stage, verifyLayout } from './plugin-layout.mjs';
 import { serverFiles, verifyServerLayout } from './server-layout.mjs';
+import { vsixName } from './vscode-layout.mjs';
 
 const { version, repository } = await verifyLayout(stage);
 const tag = 'v' + version;
@@ -27,6 +29,7 @@ if (!changes) throw new Error('Missing change log for ' + version);
 const output = path.join(root, 'dist', 'release');
 const zip = 'texpane-' + version + '-orca.zip';
 const serverZip = 'texpane-' + version + '-server.zip';
+const vsix = vsixName(version);
 const docs = `${repository}/blob/${source}`;
 const notes = [
   '## Install',
@@ -35,6 +38,8 @@ const notes = [
   `Alternatively, extract \`${zip}\` and select the folder in Orca. Review the [worker permissions](${docs}/SECURITY.md) before enabling TeXPane.`,
   '## Remote workspace',
   `For a paired Orca Linux worktree, open the remote workspace and open the TeXPane panel. Choose an **Environment** only if Orca cannot identify the workspace host; otherwise the panel shows the verified environment. Click **Connect** to start a temporary matching service on the project host. After connecting, choose a project inside the workspace; the plugin removes the service on disconnect. See [remote workspaces](${docs}/docs/remote-development.md). The separate \`${serverZip}\` archive is an independent standalone server and browser workspace. See [browser workspace](${docs}/docs/browser-workspace.md). The release tag contains the plugin tree only.`,
+  '## VS Code extension',
+  `The separate \`${vsix}\` package installs TeXPane as a VS Code 1.150 or later workspace extension, including on a Remote SSH workspace host. Install it with VS Code's **Install from VSIX** action. TeXPane stays disabled in Restricted Mode until the workspace is trusted, and compilation still needs explicit opt-in after trust. This release does not publish to a marketplace.`,
   '## Highlights',
   changes,
   `[Source code](${repository}/tree/${source}) · [Getting started](${docs}/docs/getting-started.md)`
@@ -110,9 +115,24 @@ try {
 const digest = createHash('sha256')
   .update(await readFile(archive))
   .digest('hex');
+
+const vsixResult = await packageVscode({
+  root,
+  build: true,
+  outputFile: path.join(output, vsix),
+  sourceDateEpoch: timestamp
+});
+if (path.resolve(vsixResult.outputFile) !== path.resolve(path.join(output, vsix))) {
+  throw new Error('VSIX output path mismatch');
+}
+const vsixDigest = createHash('sha256')
+  .update(await readFile(path.join(output, vsix)))
+  .digest('hex');
+if (vsixDigest !== vsixResult.digest) throw new Error('VSIX digest mismatch');
+
 await writeFile(
   path.join(output, 'SHA256SUMS'),
-  [`${digest}  ${zip}`, `${serverDigest}  ${serverZip}`].join('\n') + '\n'
+  [`${digest}  ${zip}`, `${serverDigest}  ${serverZip}`, `${vsixDigest}  ${vsix}`].join('\n') + '\n'
 );
 await writeFile(path.join(output, 'NOTES.md'), notes + '\n');
-console.log(tag, source, digest, serverDigest);
+console.log(tag, source, digest, serverDigest, vsixDigest);
