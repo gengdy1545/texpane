@@ -5,7 +5,7 @@ Each project has its own configuration. Open the TeXPane sidebar to change it. I
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Enable compilation | Off | Allows TeX to run for this project. Turning it off clears pending builds. Use **Stop compilation** for an active build. Managed SSH sessions start with this off again. |
-| Main file | Auto-detect | In Orca, select a detected root or browse the [project’s .tex files](user-guide.md#choose-a-main-file). Clear a manual choice with **Restore automatic selection**. In the browser workspace, choose **Auto-detect**. |
+| Main file | Auto-detect | In Orca, select a detected root or browse the [project’s .tex files](user-guide.md#choose-a-main-file). Clear a manual choice with **Restore automatic selection**. In the browser workspace and VS Code, choose **Auto-detect**. |
 | Engine | pdfLaTeX | Choose pdfLaTeX, XeLaTeX or LuaLaTeX. |
 | When to compile | On save | Auto waits for a pause in disk changes. Manual builds only on request. The browser workspace can also save idle edits. |
 

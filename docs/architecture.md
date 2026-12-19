@@ -5,6 +5,7 @@
 | `packages/core` | Project paths, configuration, main-file discovery, outline, word counts, compilation, watching and SyncTeX. |
 | `packages/editor` | CodeMirror source editor, PDF.js preview, zoom math and visible text geometry. |
 | `plugin` | Native project panel, document-session adapter and a trusted worker that routes local projects and managed SSH remote projects. |
+| `vscode` | VS Code workspace extension host, bundled PDF.js webview, preview controller and VS Code adapters for diagnostics, outline and word counts. |
 | `packages/server` | Loopback HTTP and event stream, authentication, static files and project API. |
 | `packages/web` | Standalone browser shell, network client and file conflict handling. |
 
@@ -38,4 +39,14 @@ The isolated editor bundles a local PDF.js interpreter, CMaps and standard fonts
 
 The standalone server archive bundles the server, the offline web workspace and third-party notices. The plugin embeds the managed launcher source and a matching server bundle built from the same checkout and build options as the server archive. The build rejects bundle inputs outside the checkout and embeds SHA-256 digests for both assets. The worker verifies the embedded assets before launching them, and the host launcher verifies the server payload digest before executing it. Managed remote transport errors are fixed messages without remote output, paths or tokens.
 
-See [remote workspaces](remote-development.md), [browser workspace](browser-workspace.md) and [development](development.md) for user guides and checks.
+## VS Code extension
+
+The VS Code extension is a workspace extension host extension (`extensionKind: ["workspace"]`). Its entry bundle `vscode/dist/extension.cjs` exposes async `activate(context: vscode.ExtensionContext)` and `deactivate()`. It runs locally for `file` folders and in the workspace extension host on the SSH host for `vscode-remote` (Remote SSH) windows. Virtual workspaces are rejected. Project files and TeX tools are accessed directly on the workspace host. The extension does not use the standalone server, HTTP client, launch URL, token or SSH tunnel.
+
+Each workspace folder is resolved to a canonical project root and driven by the shared core `ProjectSession`. `HostController` registers the nine `texpane.*` commands and reconciles workspace folders to project entries. Settings and compilation consent are stored in extension-host storage (`HostProjectConfigStore`) keyed by workspace host and canonical project root, so local and remote projects never share consent. Builds and revisions live under extension global storage, partitioned by workspace host and outside the project tree. The manifest declares `untrustedWorkspaces.supported: false` and `virtualWorkspaces.supported: false`. VS Code disables the extension in Restricted Mode, and compilation remains off for each project until the user confirms it.
+
+The preview panel is created beside the source (`ViewColumn.Beside`, `retainContextWhenHidden: false`, `enableScripts: true`, no forms or command URIs, `localResourceRoots` limited to `dist/`). `preview.ts` adapts the webview panel to the `vscode`-free `PreviewController`, which validates messages through `preview-protocol.ts`, streams revision-pinned PDF bytes in 256 KiB chunks up to 256 MiB, sends path-free state and handles forward and reverse SyncTeX. The HTML shell uses a per-load nonce and a strict CSP with no network, workers, frames or inline code. The webview runs PDF.js with an in-process worker handler and embedded CMaps and standard fonts. The shared `pdfjsCspPlugin` (`scripts/pdfjs-build.mjs`) disables PDF.js dynamic compilation for the webview CSP and rejects unreviewed `new Function` call sites.
+
+`ProjectDiagnostics` mirrors core compile diagnostics into a VS Code `DiagnosticCollection` with source `TeXPane`, resolving paths through the core allowlist and guarding updates by generation. `OutlineTreeProvider` builds the Explorer view `texpane.outline` from the core outline. `wordcount.ts` formats core word reports for the current file or whole project from saved content. Host UI strings are localized in English and Simplified Chinese, and other locales fall back to English.
+
+See [remote workspaces](remote-development.md), [browser workspace](browser-workspace.md), [VS Code](vscode.md) and [development](development.md) for user guides and checks.

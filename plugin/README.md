@@ -32,6 +32,6 @@ The trusted worker runs as your user. It uses `workspace:read` to identify the a
 
 For managed remote workspaces, the worker reads Orca host, environment and worktree metadata through the Orca CLI. If prompted, choose an **Environment**; only the chosen environment is queried. OpenSSH starts only after you review the verified environment and click **Connect**. It does not install software globally or save tokens or connection endpoints. Connecting or selecting a project does not trust the project or enable compilation. TeX runs on the project host with shell escape and latexmk startup files disabled. These flags do not sandbox untrusted TeX. TeXPane stores local settings, logs and builds under `~/.texpane`. Managed remote state lives in a temporary runtime directory that is removed on disconnect.
 
-[MIT license](LICENSE) · [Remote workspaces](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md) · [Browser workspace](https://github.com/gengdy1545/texpane/blob/master/docs/browser-workspace.md)
+[MIT license](https://github.com/gengdy1545/texpane/blob/master/LICENSE) · [Remote workspaces](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md) · [Browser workspace](https://github.com/gengdy1545/texpane/blob/master/docs/browser-workspace.md)
 
 Third-party notices ship in `dist/THIRD_PARTY_NOTICES.txt`.

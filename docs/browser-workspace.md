@@ -1,6 +1,6 @@
 # Browser workspace
 
-The standalone server and browser workspace are an independent TeXPane distribution for editing and compiling a LaTeX project in a web browser. They need no Orca installation. The Orca plugin does not connect to this server, and Orca remote workspaces use only [managed SSH](remote-development.md).
+The standalone server and browser workspace are an independent TeXPane distribution for editing and compiling a LaTeX project in a web browser. They need no Orca or VS Code installation. The Orca plugin does not connect to this server, and Orca remote workspaces use only [managed SSH](remote-development.md). Use [VS Code](vscode.md) for a native editor integration.
 
 ## Requirements
 

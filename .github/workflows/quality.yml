@@ -27,9 +27,16 @@ jobs:
         run: |
           npm run plugin:stage
           cp -R dist/orca-plugin "$RUNNER_TEMP/first"
+          mkdir -p "$RUNNER_TEMP/first-vsix"
+          TZ=UTC npm run package:vscode
+          cp dist/release/*.vsix "$RUNNER_TEMP/first-vsix/"
           npm ci --offline --ignore-scripts --no-audit
           npm run plugin:stage
           diff -r "$RUNNER_TEMP/first" dist/orca-plugin
+          TZ=Asia/Shanghai npm run package:vscode
+          mkdir -p "$RUNNER_TEMP/second-vsix"
+          cp dist/release/*.vsix "$RUNNER_TEMP/second-vsix/"
+          cmp "$RUNNER_TEMP/first-vsix/"*.vsix "$RUNNER_TEMP/second-vsix/"*.vsix
   coverage:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

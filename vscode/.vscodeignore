@@ -1,0 +1,13 @@
+# Explicit allowlist for the VSIX extension tree. Only built runtime files and
+# packaged metadata may ship; never stage sources, dependencies or user data.
+**
+!package.json
+!package.nls.json
+!package.nls.zh-cn.json
+!README.md
+!LICENSE
+!THIRD_PARTY_NOTICES.txt
+!icon.png
+!dist/extension.cjs
+!dist/preview.js
+!dist/preview.css

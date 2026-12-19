@@ -1,0 +1,16 @@
+{
+  "extension.description": "LaTeX compilation, PDF preview with SyncTeX navigation, outline, diagnostics and bilingual word counts in VS Code, locally or on a Remote SSH workspace host.",
+  "capabilities.untrustedWorkspaces.description": "TeXPane is disabled in Restricted Mode. In a trusted workspace it can scan project files, preview PDFs and run TeX tools that you explicitly enable.",
+  "capabilities.virtualWorkspaces.description": "TeX compilation and SyncTeX need project files and TeX tools on the workspace host.",
+  "command.category": "TeXPane",
+  "command.openPreview.title": "Open Preview",
+  "command.compile.title": "Compile",
+  "command.stop.title": "Stop Compilation",
+  "command.selectMain.title": "Select Main File",
+  "command.selectEngine.title": "Select Compile Engine",
+  "command.selectCompileMode.title": "Select Compile Mode",
+  "command.toggleCompilation.title": "Toggle Compilation",
+  "command.forwardSync.title": "Forward Sync to PDF",
+  "command.wordCount.title": "Count Words",
+  "view.outline.name": "LaTeX Outline"
+}

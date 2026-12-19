@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { serverBuildOptions } from './build.mjs';
 import { assertNoMachinePaths, assertReleaseInputs } from './build-guard.mjs';
 import { bundledDependencies, thirdPartyNotices } from './notices.mjs';
+import { pdfResources, pdfjsCspPlugin } from './pdfjs-build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pluginRoot = path.join(root, 'plugin');
@@ -156,33 +157,9 @@ export async function buildPlugin(options = {}) {
     logLevel: 'warning'
   });
 
-  const resources = {};
-  for (const dir of ['cmaps', 'standard_fonts']) {
-    const base = path.join(root, 'node_modules/pdfjs-dist', dir);
-    for (const name of (await fs.readdir(base)).sort()) {
-      if (/\.(bcmap|ttf|pfb)$/.test(name))
-        resources[name] = (await fs.readFile(path.join(base, name))).toString('base64');
-    }
-  }
-  // The pinned PDF.js build has two dynamic-code probes and an optional PostScript JIT.
-  // Keep the interpreter and fail the build if an upgrade changes these call sites.
-  const csp = {
-    name: 'pdfjs-interpreter-only',
-    setup(builder) {
-      builder.onLoad({ filter: /pdfjs-dist[\\/]build[\\/]pdf(\.worker)?\.mjs$/ }, async ({ path: file }) => {
-        const source = await fs.readFile(file, 'utf8');
-        const contents = source
-          .replace('new Function("");', 'return false;')
-          .replace(
-            'return new Function("src", "srcOffset", "dest", "destOffset", compiled);',
-            '/* use interpreter */'
-          );
-        if (source === contents || /new Function\s*\(/.test(contents))
-          throw new Error('Review PDF.js CSP support');
-        return { contents, loader: 'js' };
-      });
-    }
-  };
+  const resources = await pdfResources(root, {
+    missingMessage: 'Missing PDF.js CMaps or standard fonts for the offline editor'
+  });
   await bundle({
     entryPoints: [path.join(pluginRoot, 'src/editor/main.ts')],
     outfile: path.join(target, 'editor/editor.js'),
@@ -193,7 +170,7 @@ export async function buildPlugin(options = {}) {
     define: { TEXPANE_PDF_DATA: JSON.stringify(resources) },
     minify: true,
     sourcemap: false,
-    plugins: [csp],
+    plugins: [pdfjsCspPlugin],
     logLevel: 'warning'
   });
   assertReleaseInputs(metafiles, root);

@@ -1,0 +1,97 @@
+{
+  "name": "texpane",
+  "displayName": "TeXPane",
+  "description": "%extension.description%",
+  "version": "0.2.0",
+  "publisher": "gengdy1545",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gengdy1545/texpane"
+  },
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "latex",
+    "tex",
+    "pdf",
+    "synctex",
+    "preview"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "%capabilities.untrustedWorkspaces.description%"
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "%capabilities.virtualWorkspaces.description%"
+    }
+  },
+  "main": "./dist/extension.cjs",
+  "icon": "icon.png",
+  "contributes": {
+    "commands": [
+      {
+        "command": "texpane.openPreview",
+        "title": "%command.openPreview.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.compile",
+        "title": "%command.compile.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.stop",
+        "title": "%command.stop.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.selectMain",
+        "title": "%command.selectMain.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.selectEngine",
+        "title": "%command.selectEngine.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.selectCompileMode",
+        "title": "%command.selectCompileMode.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.toggleCompilation",
+        "title": "%command.toggleCompilation.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.forwardSync",
+        "title": "%command.forwardSync.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.wordCount",
+        "title": "%command.wordCount.title%",
+        "category": "%command.category%"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "texpane.outline",
+          "name": "%view.outline.name%"
+        }
+      ]
+    }
+  }
+}

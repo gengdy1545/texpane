@@ -1,6 +1,6 @@
 # Using TeXPane
 
-This guide covers the TeXPane panel and editor in Orca. For the standalone browser workspace see [Browser workspace](browser-workspace.md).
+This guide covers the TeXPane panel and editor in Orca. For VS Code commands see [VS Code](vscode.md). For the standalone browser workspace see [Browser workspace](browser-workspace.md).
 
 ## Choose a project
 

@@ -1,0 +1,16 @@
+{
+  "extension.description": "在 VS Code 中本地或通过 Remote SSH 工作区主机编译 LaTeX、预览 PDF 并使用 SyncTeX 导航，同时提供大纲、诊断和中英文统计。",
+  "capabilities.untrustedWorkspaces.description": "TeXPane 在受限模式下停用。只有在信任工作区后，才能扫描项目文件、预览 PDF，并运行你明确启用的 TeX 工具。",
+  "capabilities.virtualWorkspaces.description": "TeX 编译和 SyncTeX 需要访问工作区主机上的项目文件和 TeX 工具。",
+  "command.category": "TeXPane",
+  "command.openPreview.title": "打开预览",
+  "command.compile.title": "编译",
+  "command.stop.title": "停止编译",
+  "command.selectMain.title": "选择主文件",
+  "command.selectEngine.title": "选择编译引擎",
+  "command.selectCompileMode.title": "选择编译模式",
+  "command.toggleCompilation.title": "切换编译开关",
+  "command.forwardSync.title": "正向同步到 PDF",
+  "command.wordCount.title": "统计字数",
+  "view.outline.name": "LaTeX 大纲"
+}
