@@ -1,0 +1,20 @@
+\section{Remote projects}
+\label{sec:remote}
+
+Open a paired Linux workspace in Orca and open the TeXPane panel. Orca keeps track of the
+focused workspace, and TeXPane follows it. Choose the \textbf{Environment} only if you are
+asked to. Click \textbf{Connect} to start TeXPane on the host over SSH. After
+connecting, choose the \LaTeX{} project folder only if needed. Use \textbf{Disconnect} to end
+the session.
+
+TeX runs on the remote host. Check that \texttt{latexmk}, \texttt{synctex} and an engine
+are installed there.
+
+\begin{tpcode}
+latexmk -v
+command -v pdflatex xelatex lualatex synctex
+\end{tpcode}
+
+Compilation requires a separate opt-in. Turn on \textbf{Enable compilation} only for a
+project you trust. Preview, outline, word count and two-way SyncTeX work as they do
+locally. The connection lasts for the current session and remote state is temporary.

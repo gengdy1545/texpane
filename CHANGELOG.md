@@ -6,6 +6,7 @@
 - Keep your project, preview and settings when switching sidebars or returning to a connected workspace. Idle background sessions close after 30 minutes.
 - Choose a LaTeX project inside the active workspace. Open **Main file** to select a detected root or browse for another `.tex` file, even when only one root was detected.
 - Run the browser workspace locally or through an SSH tunnel with the standalone server archive. The server keeps its own settings and compilation permissions.
+- A single English showcase project in `examples/texpane` walks through a first build, source navigation and remote setup with pdfLaTeX. The plugin cover and theme screenshots show the showcase example. Simplified Chinese interface and word count support remain, with Chinese XeLaTeX coverage in the isolated tests.
 
 ## 0.1.0
 

@@ -1,0 +1,3 @@
+{
+  "source": "\\documentclass{article}\n\\title{Alternate Main}\n\\begin{document}\n\\section{Alt Section}\nAlternate text.\n\\end{document}\n"
+}

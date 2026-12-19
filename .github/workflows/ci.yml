@@ -81,10 +81,18 @@ jobs:
       - name: Install TeX Live, SyncTeX and Poppler
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y latexmk texlive-latex-extra texlive-xetex texlive-luatex texlive-lang-chinese texlive-fonts-recommended lmodern poppler-utils
+          sudo apt-get install --no-install-recommends -y latexmk texlive-latex-extra texlive-xetex texlive-luatex texlive-lang-chinese texlive-fonts-recommended lmodern tex-gyre fonts-texgyre fonts-texgyre-math fonts-lmodern poppler-utils
           for tool in latexmk pdflatex xelatex lualatex synctex bibtex pdfinfo pdftotext; do command -v "$tool"; done
-          kpsewhich ctexart.cls
-          kpsewhich FandolSong-Regular.otf
+          for asset in ctexart.cls FandolSong-Regular.otf \
+            tgpagella.sty tgheros.sty mathpazo.sty t1lmtt.fd \
+            texgyrepagella-regular.otf texgyrepagella-bold.otf texgyrepagella-italic.otf texgyrepagella-bolditalic.otf \
+            texgyreheros-regular.otf texgyreheros-bold.otf texgyreheros-italic.otf texgyreheros-bolditalic.otf \
+            texgyrepagella-math.otf \
+            lmmono10-regular.otf lmmono10-italic.otf lmmonolt10-bold.otf lmmonolt10-boldoblique.otf \
+            tcolorbox.sty tikz.sty titlesec.sty fancyhdr.sty caption.sty enumitem.sty \
+            float.sty lastpage.sty tabularx.sty booktabs.sty microtype.sty plain.bst; do
+            kpsewhich "$asset"
+          done
       - name: Install the pinned Orca CLI
         run: bash scripts/ci-orca.sh
       - run: python -m pip install -r tests/browser/requirements.txt
@@ -100,7 +108,7 @@ jobs:
       - run: node scripts/validate-plugin.mjs --staged
       - run: npm run test:integration
       - run: npm run test:e2e
-      - name: Keep only synthetic browser screenshots on failure
+      - name: Keep browser screenshots on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

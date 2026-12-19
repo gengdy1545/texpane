@@ -55,12 +55,12 @@
   "screenshots": [
     {
       "path": "screenshots/editor-light.png",
-      "alt": "LaTeX source and compiled PDF in the light theme",
+      "alt": "TeXPane showing the English example source beside its compiled PDF in the light theme",
       "theme": "light"
     },
     {
       "path": "screenshots/editor-dark.png",
-      "alt": "LaTeX source and compiled PDF in the dark theme",
+      "alt": "TeXPane showing the English example source beside its compiled PDF in the dark theme",
       "theme": "dark"
     }
   ],
@@ -68,6 +68,6 @@
   "icon": "icon.png",
   "cover": {
     "path": "screenshots/cover.png",
-    "alt": "A LaTeX article with equations and a plot beside its compiled PDF."
+    "alt": "TeXPane showing the English example note and its workflow diagram beside the LaTeX source."
   }
 }

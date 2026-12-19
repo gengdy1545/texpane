@@ -1,0 +1,263 @@
+% TeXPane showcase note: layout and visual identity (English, pdfLaTeX).
+% Fonts: TeX Gyre Pagella (text), Pazo Math (math), TeX Gyre Heros (sans),
+% Latin Modern Mono (mono). All come from TeX Live's recommended collections.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{texpane-note}
+
+\RequirePackage[T1]{fontenc}
+\RequirePackage{mathpazo}
+\RequirePackage{tgpagella}
+\RequirePackage{tgheros}
+\renewcommand{\ttdefault}{lmtt}
+
+\RequirePackage[
+  a4paper,
+  textwidth=15.0cm,
+  top=2.3cm,
+  bottom=2.4cm,
+  headheight=14pt,
+  headsep=0.55cm,
+  footskip=1.05cm
+]{geometry}
+\RequirePackage[table]{xcolor}
+\RequirePackage{microtype}
+\RequirePackage{amsmath}
+\RequirePackage{booktabs}
+\RequirePackage{array}
+\RequirePackage{tabularx}
+\RequirePackage{enumitem}
+\RequirePackage{float}
+\RequirePackage{caption}
+\RequirePackage{titlesec}
+\RequirePackage{fancyhdr}
+\RequirePackage{lastpage}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta}
+\RequirePackage[skins,listings]{tcolorbox}
+\RequirePackage{hyperref}
+
+% ---------------------------------------------------------------- colours
+\definecolor{tpTeal}{HTML}{0D6E68}        % headings, focal surfaces, links
+\definecolor{tpTealBright}{HTML}{139E95}  % numerals, panel rules, arrows
+\definecolor{tpTealMid}{HTML}{5FB5AD}     % figure labels, secondary lines
+\definecolor{tpTealSoft}{HTML}{A8D8D3}    % labels on the dark node
+\definecolor{tpTealPale}{HTML}{E9F5F3}    % tinted panels
+\definecolor{tpTealLine}{HTML}{BCDCD7}    % hairlines and borders
+\definecolor{tpInk}{HTML}{172422}         % body and display text
+\definecolor{tpMuted}{HTML}{566765}       % secondary text
+
+% ---------------------------------------------------------------- typography
+\linespread{1.05}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em plus 0.12em minus 0.05em}
+\setlength{\emergencystretch}{1.4em}
+\renewcommand{\arraystretch}{1.1}
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{7pt plus 2pt minus 2pt}%
+  \setlength{\belowdisplayskip}{7pt plus 2pt minus 2pt}%
+  \setlength{\abovedisplayshortskip}{3pt plus 1pt}%
+  \setlength{\belowdisplayshortskip}{4pt plus 1pt}%
+}
+
+\newcommand{\tpkicker}[1]{%
+  {\sffamily\bfseries\fontsize{7.8}{9.4}\selectfont\color{tpTeal}%
+   \textls[140]{\MakeUppercase{#1}}}%
+}
+\newcommand{\tpheadfont}{%
+  \sffamily\fontsize{7.6}{9}\selectfont\color{tpMuted}%
+}
+\newcommand{\tpfootfont}{%
+  \sffamily\fontsize{7.6}{9}\selectfont\color{tpMuted}%
+}
+\newcommand{\tpsetting}[1]{%
+  {\sffamily\bfseries\textcolor{tpTeal}{#1}}%
+}
+
+% ---------------------------------------------------------------- title data
+% \title, \subtitle, \author and \date in main.tex drive the title block,
+% the running header and footer, and the PDF metadata.
+\makeatletter
+\newcommand{\tp@subtitle}{}
+\newcommand{\subtitle}[1]{\gdef\tp@subtitle{#1}}
+\newcommand{\tptitle}{\@title}
+\newcommand{\tpsubtitle}{\tp@subtitle}
+\newcommand{\tpauthor}{\@author}
+\newcommand{\tptitlefull}{%
+  \ifx\tp@subtitle\@empty\@title\else\@title\enspace\textperiodcentered\enspace\tp@subtitle\fi}
+\newcommand{\tptitlepdf}{%
+  \ifx\tp@subtitle\@empty\@title\else\@title\space-\space\tp@subtitle\fi}
+\makeatother
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=tpTeal,
+  urlcolor=tpTeal,
+  citecolor=tpTeal,
+  bookmarksnumbered=true
+}
+
+% ---------------------------------------------------------------- title block
+\makeatletter
+\renewcommand{\maketitle}{%
+  \thispagestyle{texpanefirst}%
+  \hypersetup{pdftitle={\tptitlepdf},pdfauthor={\tpauthor},pdfsubject={Technical note}}%
+  \noindent
+  \begin{minipage}{\textwidth}
+    \color{tpInk}%
+    {\tpkicker{Technical note}\par}
+    \vspace{0.55em}%
+    {\color{tpTealLine}\hrule height 0.5pt}\par
+    \vspace{0.75em}%
+    {\sffamily\bfseries\fontsize{40}{44}\selectfont
+     \textls[-15]{\tptitle}\par}
+    \vspace{0.4em}%
+    {\sffamily\bfseries\fontsize{15.5}{19}\selectfont\color{tpTeal}%
+     \tpsubtitle\par}
+    \vspace{0.85em}%
+    {\color{tpTealLine}\hrule height 0.5pt}\par
+    \vspace{0.45em}%
+    {\sffamily\fontsize{8.4}{10}\selectfont
+     \textbf{\tpauthor}%
+     \ifx\@date\@empty\else\hfill\textcolor{tpMuted}{\@date}\fi\par}
+  \end{minipage}\par
+  \vspace{0.6em}%
+}
+\makeatother
+
+% ---------------------------------------------------------------- lead paragraph
+\newenvironment{tplead}
+  {\par\vspace{0.15em}\begingroup\fontsize{11.4}{15.8}\selectfont\color{tpInk}}
+  {\par\endgroup\vspace{0.3em}}
+
+% ---------------------------------------------------------------- headings
+\titleformat{\section}[hang]
+  {\normalfont\sffamily\bfseries\fontsize{14}{17}\selectfont\color{tpInk}}
+  {\textcolor{tpTealBright}{\thesection}\hspace{0.6em}}
+  {0pt}{}
+  [\vspace{0.35em}{\color{tpTealLine}\titlerule[0.5pt]}]
+\titlespacing*{\section}{0pt}{1.15em plus 0.25em minus 0.1em}{0.5em}
+
+% ---------------------------------------------------------------- code panel
+\newtcblisting{tpcode}[1][]{%
+  enhanced,
+  colback=tpTealPale!55,
+  colframe=tpTealPale!55,
+  borderline west={1.6pt}{0pt}{tpTealMid},
+  boxrule=0pt,
+  arc=1.5pt,
+  left=9pt,
+  right=9pt,
+  top=6pt,
+  bottom=6pt,
+  before skip=0.4em,
+  after skip=0.75em,
+  listing only,
+  listing options={
+    basicstyle=\ttfamily\fontsize{8.6}{11}\selectfont,
+    columns=fullflexible,
+    keepspaces=true,
+    aboveskip=0pt,
+    belowskip=0pt
+  },
+  #1
+}
+
+\setlist[enumerate]{
+  leftmargin=1.7em,
+  labelsep=0.5em,
+  itemsep=0.26em,
+  topsep=0.32em,
+  parsep=0pt,
+  label={\sffamily\bfseries\color{tpTealBright}\arabic*.}
+}
+
+% ---------------------------------------------------------------- captions
+\captionsetup{
+  labelfont={sf,bf,color=tpTeal},
+  textfont={sf,small,color=tpMuted},
+  labelsep=quad,
+  justification=justified,
+  singlelinecheck=false,
+  skip=7pt
+}
+
+% ---------------------------------------------------------------- running elements
+\fancypagestyle{texpanefirst}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{%
+    {\color{tpTealLine}\hrule width\headwidth height\footrulewidth}}%
+  \fancyfoot[L]{\tpfootfont\tpauthor}%
+  \fancyfoot[R]{\tpfootfont
+    \thepage\,\textcolor{tpTealMid}{/}\,\pageref*{LastPage}}%
+}
+\fancypagestyle{texpanefull}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0.4pt}%
+  \renewcommand{\headrule}{%
+    {\color{tpTealLine}\hrule height\headrulewidth width\headwidth
+     \vskip-\headrulewidth}}%
+  \renewcommand{\footrulewidth}{0.4pt}%
+  \renewcommand{\footrule}{%
+    {\color{tpTealLine}\hrule width\headwidth height\footrulewidth}}%
+  \fancyhead[L]{\tpheadfont\tptitle}%
+  \fancyhead[R]{\tpheadfont\tpsubtitle}%
+  \fancyfoot[L]{\tpfootfont\tpauthor}%
+  \fancyfoot[R]{\tpfootfont
+    \thepage\,\textcolor{tpTealMid}{/}\,\pageref*{LastPage}}%
+}
+\AtBeginDocument{\pagestyle{texpanefull}}
+
+% ---------------------------------------------------------------- figure text
+\newcommand{\tpBK}[1]{{\sffamily\bfseries\fontsize{7.6}{9}\selectfont\color{tpTealMid}#1}}
+\newcommand{\tpBKL}[1]{{\sffamily\bfseries\fontsize{7.6}{9}\selectfont\color{tpTealSoft}#1}}
+\newcommand{\tpBT}[1]{{\sffamily\bfseries\fontsize{11.4}{13.5}\selectfont\color{tpInk}#1}}
+\newcommand{\tpBTL}[1]{{\sffamily\bfseries\fontsize{11.4}{13.5}\selectfont\color{white}#1}}
+\newcommand{\tpBS}[1]{{\sffamily\fontsize{8}{9.8}\selectfont\color{tpMuted}#1}}
+\newcommand{\tpBSL}[1]{{\sffamily\fontsize{8}{9.8}\selectfont\color{tpTealPale}#1}}
+
+% ---------------------------------------------------------------- figure styles
+\tikzset{
+  tpnode/.style={
+    draw=tpTealLine,
+    line width=0.6pt,
+    rounded corners=3.4pt,
+    fill=tpTealPale!55,
+    minimum width=4.3cm,
+    minimum height=1.78cm,
+    text width=3.88cm,
+    align=left,
+    anchor=north,
+    inner xsep=6pt,
+    inner ysep=6pt
+  },
+  tpnodefocus/.style={
+    tpnode,
+    draw=tpTeal,
+    fill=tpTeal
+  },
+  tparrow/.style={
+    -{Stealth[length=5pt, width=4.2pt]},
+    draw=tpTealMid,
+    line width=0.75pt
+  },
+  tparrowfocus/.style={
+    -{Stealth[length=5.2pt, width=4.4pt]},
+    draw=tpTealBright,
+    line width=0.8pt
+  },
+  tpdashboth/.style={
+    {Stealth[length=4.6pt, width=3.8pt]}-{Stealth[length=4.6pt, width=3.8pt]},
+    draw=tpTealMid,
+    line width=0.65pt,
+    dash pattern=on 3pt off 2.4pt
+  },
+  tplabel/.style={
+    font=\sffamily\fontsize{8.2}{9.8}\selectfont,
+    text=tpMuted,
+    inner sep=1.5pt
+  }
+}
+
+\endinput
