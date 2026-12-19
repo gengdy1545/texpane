@@ -9,6 +9,8 @@ import { selectionInfo } from '../../plugin/src/editor/selection-info.js';
 import { computeFingerprint } from '../../plugin/src/fingerprint.js';
 import { makeTempDir, removeDir, waitFor, writeText } from '../helpers/fs.js';
 
+const ORCA_CLI = process.platform === 'linux' ? 'orca-ide' : 'orca';
+
 vi.mock('../../plugin/src/managed-assets', () => ({
   getManagedAssets: () => ({
     launcherSource: '#!/bin/sh\n# texpane-remote\n',
@@ -556,7 +558,7 @@ describe('plugin worker', () => {
     const panel = { id: 'test-panel', surface: 'panel', contributionId: 'panel' };
     try {
       await fs.writeFile(
-        path.join(bin, 'orca'),
+        path.join(bin, ORCA_CLI),
         `#!/bin/sh
 case "$1 $2" in
   "host list") printf '%s' '{"id":"1","ok":true,"result":{"hosts":[{"kind":"local","id":"local","name":"this"},{"kind":"ssh","id":"host-1","name":"build-box","connected":true},{"kind":"environment","id":"env-1","name":"build-runtime"}]},"_meta":{"runtimeId":"runtime-local"}}' ;;
@@ -781,7 +783,7 @@ esac
     const panel = { id: 'test-panel', surface: 'panel', contributionId: 'panel' };
     try {
       await fs.writeFile(
-        path.join(bin, 'orca'),
+        path.join(bin, ORCA_CLI),
         `#!/bin/sh
 case "$1 $2" in
   "host list") printf '%s' '{"id":"1","ok":true,"result":{"hosts":[{"kind":"local","id":"local","name":"this"},{"kind":"ssh","id":"host-1","name":"build-box","connected":true},{"kind":"environment","id":"env-1","name":"build-runtime"}]},"_meta":{"runtimeId":"runtime-local"}}' ;;
@@ -909,7 +911,7 @@ esac
     const panel = { id: 'test-panel', surface: 'panel', contributionId: 'panel' };
     try {
       await fs.writeFile(
-        path.join(bin, 'orca'),
+        path.join(bin, ORCA_CLI),
         `#!/bin/sh
 case "$1 $2" in
   "host list") printf '%s' '{"id":"1","ok":true,"result":{"hosts":[{"kind":"local","id":"local","name":"this"},{"kind":"ssh","id":"host-1","name":"build-box","connected":true},{"kind":"ssh","id":"host-2","name":"other-box","connected":true},{"kind":"environment","id":"env-1","name":"build-runtime"},{"kind":"environment","id":"env-2","name":"preview-runtime"}]},"_meta":{"runtimeId":"runtime-local"}}' ;;

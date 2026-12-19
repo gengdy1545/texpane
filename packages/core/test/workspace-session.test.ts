@@ -272,7 +272,9 @@ describe('WorkspaceSession selection contract', () => {
       let state = await session.selectProject('a', session.getState().selection!.generation);
       const genA = state.selection!.generation;
       const childA = session.current!;
-      await childA.updateConfig({ trusted: true, engine: 'xelatex', main: 'main.tex' });
+      // Changing the engine or main file on a trusted project would itself start a build.
+      await childA.updateConfig({ engine: 'xelatex', main: 'main.tex' });
+      await childA.updateConfig({ trusted: true });
       expect(session.getState().trusted).toBe(true);
       expect(session.getState().config).toMatchObject({ trusted: true, engine: 'xelatex', main: 'main.tex' });
 

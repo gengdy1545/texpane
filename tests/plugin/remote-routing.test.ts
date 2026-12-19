@@ -13,6 +13,8 @@ import { computeFingerprint } from '../../plugin/src/fingerprint.js';
 import { WORKSPACE_IDLE_MS } from '../../plugin/src/remote-connection.js';
 import { makeTempDir, removeDir, waitFor, writeText } from '../helpers/fs.js';
 
+const ORCA_CLI = process.platform === 'linux' ? 'orca-ide' : 'orca';
+
 vi.mock('../../plugin/src/managed-assets', () => ({
   getManagedAssets: () => ({
     launcherSource: '#!/bin/sh\n# texpane-remote\n',
@@ -67,7 +69,7 @@ async function call(name: string, input: any = {}): Promise<any> {
 }
 
 /**
- * Writes hermetic `orca` CLI and `ssh` doubles for the managed SSH discovery/connect flow.
+ * Writes hermetic Orca CLI and `ssh` doubles for the managed SSH discovery/connect flow.
  * The CLI double answers `host list`, `environment list` and `worktree list` with a single
  * SSH-backed runtime bound to both the listed `ws-remote` workspace and the unlisted
  * `ws-unlisted` workspace. The ssh double answers the `-G` config preflight, the `-N` tunnel
@@ -77,7 +79,7 @@ async function call(name: string, input: any = {}): Promise<any> {
  */
 async function writeManagedDoubles(): Promise<void> {
   await fs.writeFile(
-    path.join(binDir, 'orca'),
+    path.join(binDir, ORCA_CLI),
     `#!/bin/sh
 case "$1 $2" in
   "host list") printf '%s' '{"id":"1","ok":true,"result":{"hosts":[{"kind":"local","id":"local","name":"this"},{"kind":"ssh","id":"${SSH_ALIAS}","name":"${SSH_ALIAS}","connected":true},{"kind":"environment","id":"env-1","name":"build-runtime"}]},"_meta":{"runtimeId":"runtime-local"}}' ;;
