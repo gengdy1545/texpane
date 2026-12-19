@@ -1150,6 +1150,28 @@ describe('PreviewController reverse SyncTeX', () => {
     controller.dispose();
   });
 
+  it('drops reverse lookups and pending highlights when the panel closes at the same revision', async () => {
+    const h = await loadedHarness();
+    const gate = deferred<PreviewReverseHit | null>();
+    h.session.reverseImpl = () => gate.promise;
+    h.ui.emitMessage({ type: 'reverse-sync', rev: REV_A, page: 1, x: 0, y: 0 });
+    await flush();
+    h.ui.close();
+    await h.controller.show();
+    gate.resolve({ file: 'main.tex', line: 7, column: null });
+    await flush();
+    expect(h.onSource).toEqual([]);
+    h.session.forwardImpl = async () => ({ page: 1, x: 1, y: 1, width: 2, height: 2 });
+    await h.controller.forward('main.tex', 2, 0);
+    h.ui.close();
+    await h.controller.show();
+    h.ui.emitMessage({ type: 'ready' });
+    await flush();
+    h.ui.emitMessage({ type: 'loaded', rev: REV_A });
+    await flush();
+    expect(h.ui.messages.some(message => message.type === 'highlight')).toBe(false);
+  });
+
   it('discards reverse results after a revision change or a newer request', async () => {
     const h = await loadedHarness();
     const gate = deferred<PreviewReverseHit | null>();

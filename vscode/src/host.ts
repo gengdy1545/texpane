@@ -60,6 +60,7 @@ interface DesiredProject {
   hostKey: string;
   rootReal: string;
   folders: vscode.Uri[];
+  nestedProjects: string[];
   name: string;
 }
 
@@ -191,12 +192,21 @@ export class HostController implements vscode.Disposable {
           hostKey,
           rootReal,
           folders: [uri],
+          nestedProjects: [],
           name: folder.name || path.basename(rootReal)
         });
       }
     }
     if (this.disposed) return;
     this.desiredKeys = new Set(desired.keys());
+    for (const parent of desired.values()) {
+      for (const child of desired.values()) {
+        if (parent.hostKey !== child.hostKey || parent === child) continue;
+        const rel = path.relative(parent.rootReal, child.rootReal);
+        if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+        parent.nestedProjects.push(rel.split(path.sep).join('/'));
+      }
+    }
 
     const pending: Promise<unknown>[] = [];
     for (const [key, entry] of [...this.entries]) {
@@ -207,6 +217,7 @@ export class HostController implements vscode.Disposable {
         pending.push(entry.dispose());
         continue;
       }
+      pending.push(entry.session.setNestedProjects(want.nestedProjects));
       const folderChanged =
         want.folders.length !== entry.folders.length ||
         want.folders.some((uri, index) => folderUriKey(uri) !== folderUriKey(entry.folders[index]!));
@@ -249,6 +260,7 @@ export class HostController implements vscode.Disposable {
     try {
       session = await this.openSession({
         root: want.rootReal,
+        nestedProjects: want.nestedProjects,
         stateDir,
         configStore
       });

@@ -1071,6 +1071,46 @@ describe('workspace trust and project lifecycle', () => {
     });
   });
 
+  it('isolates nested roots during folder changes and automatic builds', async () => {
+    const root = await makeProject('parent');
+    const child = path.join(root, 'sub');
+    await writeText(child, 'main.tex', MAIN_TEX);
+    await setupFakeTexTools({ log: 'ok\n' });
+    const memento = new FakeMemento();
+    preStoreConfig(memento, 'local', root, { trusted: true, compileMode: 'on-save' });
+    const setup = await startHost({
+      memento,
+      watch: true,
+      externalDebounceMs: 180,
+      folders: [{ uri: localUri(root) }, { uri: localUri(child) }]
+    });
+    const parent = setup.sessions.find(s => s.rootReal === root)!;
+    const nested = setup.sessions.find(s => s.rootReal === child)!;
+    expect(parent.getState().mainFile).toBeNull();
+    await expect(parent.updateConfig({ main: 'sub/main.tex' })).rejects.toMatchObject({ code: 'not_allowed' });
+    await writeText(child, 'main.tex', MAIN_TEX + '% disabled');
+    await sleep(300);
+    expect(nested.getState().compile.runCount).toBe(0);
+    expect(parent.getState().compile.runCount).toBe(0);
+    await writeText(root, 'parent.tex', MAIN_TEX);
+    await waitFor(() => parent.getState().compile.runCount === 1 && !parent.getState().compile.running, 8000);
+    await nested.updateConfig({ trusted: true, compileMode: 'manual' });
+    await writeText(child, 'main.tex', MAIN_TEX + '% manual');
+    await sleep(300);
+    expect(nested.getState().compile.runCount).toBe(0);
+    await nested.updateConfig({ compileMode: 'on-save' });
+    await writeText(child, 'main.tex', MAIN_TEX + '% automatic');
+    await waitFor(() => nested.getState().compile.runCount === 1 && !nested.getState().compile.running, 8000);
+    expect(parent.getState().compile.runCount).toBe(1);
+    const folders = fake.state.folders;
+    fake.state.folders = folders.slice(0, 1);
+    fireFolderChange();
+    await waitFor(() => parent.getState().sourceFiles.includes('sub/main.tex'));
+    fake.state.folders = folders;
+    fireFolderChange();
+    await waitFor(() => !parent.getState().sourceFiles.includes('sub/main.tex'));
+  }, 20000);
+
   it('opens concurrent projects, picks the active project and isolates folder changes', async () => {
     const rootA = await makeProject('alpha');
     const rootB = await makeProject('beta');

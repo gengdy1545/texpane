@@ -35,6 +35,11 @@
       "description": "%capabilities.virtualWorkspaces.description%"
     }
   },
+  "activationEvents": [
+    "workspaceContains:**/*.tex",
+    "onLanguage:latex",
+    "onLanguage:tex"
+  ],
   "main": "./dist/extension.cjs",
   "icon": "icon.png",
   "contributes": {

@@ -192,8 +192,11 @@ export class PreviewController {
     const rel = normalizeProjectRelativeFile(file);
     const normalizedLine = normalizeLine(line);
     const normalizedColumn = normalizeSyncColumn(column);
-    await this.show({ preserveFocus: true });
-    if (this.disposed) return;
+    const showing = this.show({ preserveFocus: true });
+    const panel = this.ui;
+    await showing;
+    if (this.disposed || !panel || panel !== this.ui) return;
+    const token = ++this.syncSeq;
     if (rel === null || normalizedLine === null) {
       this.setNotice('error', this.t('Invalid SyncTeX location.'));
       return;
@@ -204,7 +207,6 @@ export class PreviewController {
       return;
     }
     const rev = info.rev;
-    const token = ++this.syncSeq;
     let hit: PreviewForwardHit | null;
     try {
       hit = await this.session.forwardSync(rel, normalizedLine, normalizedColumn);
@@ -239,6 +241,7 @@ export class PreviewController {
     this.setNotice('info', null);
     if (this.webviewReady && this.ui?.visible && this.webviewLoadedRev === rev) {
       const delivered = await this.post({ type: 'highlight', ...highlight });
+      if (this.disposed || token !== this.syncSeq) return;
       if (delivered) {
         this.pendingHighlight = null;
       } else if (!this.disposed) {
@@ -316,6 +319,8 @@ export class PreviewController {
     const ui = this.ui;
     if (!ui) return;
     this.ui = null;
+    this.syncSeq++;
+    this.pendingHighlight = null;
     this.loadToken++;
     const active = this.activeLoad;
     this.activeLoad = null;
@@ -416,7 +421,9 @@ export class PreviewController {
     const pending = this.pendingHighlight;
     if (pending && pending.rev === rev && this.ui?.visible) {
       this.pendingHighlight = null;
+      const token = this.syncSeq;
       void this.post({ type: 'highlight', ...pending }).then(delivered => {
+        if (token !== this.syncSeq) return;
         if (!delivered && !this.disposed && this.pendingHighlight === null && this.webviewLoadedRev === rev) {
           this.pendingHighlight = pending;
         }
