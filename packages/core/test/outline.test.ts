@@ -95,6 +95,24 @@ describe('main detection', () => {
     ).toBeGreaterThan(scoreMainCandidate('other.tex', '\\documentclass{article}\\begin{document}'));
   });
 
+  it('ignores commented-out document classes and includes when scoring mains', () => {
+    expect(scoreMainCandidate('part.tex', '% \\documentclass{article}\n\\section{Part}')).toBe(-1);
+    expect(scoreMainCandidate('part.tex', '%\\documentclass{article}\n\\section{Part}')).toBe(-1);
+    expect(scoreMainCandidate('part.tex', '\\\\% \\documentclass{article}')).toBe(-1);
+    // An escaped percent sign does not start a comment, so the document class stays visible.
+    expect(scoreMainCandidate('part.tex', '50\\% \\documentclass{article}')).toBeGreaterThan(0);
+    expect(scoreMainCandidate('part.tex', '\\\\\\% \\documentclass{article}')).toBeGreaterThan(0);
+    const plain = scoreMainCandidate(
+      'paper.tex',
+      '\\documentclass{article}\n\\begin{document}\n\\input{real}\n\\end{document}'
+    );
+    const commented = scoreMainCandidate(
+      'paper.tex',
+      '\\documentclass{article}\n\\begin{document}\n% \\input{fake}\n\\end{document}'
+    );
+    expect(commented).toBeLessThan(plain);
+  });
+
   it('extracts document titles', () => {
     expect(extractDocumentTitle('\\title{A {Nested} Title}\\begin{document}')).toBe('A {Nested} Title');
     expect(extractDocumentTitle('\\title{\\bfseries Example}')).toBe('Example');

@@ -110,6 +110,8 @@
   }
 
   function dispatchPluginEvent(event, payload) {
+    if (window.__dropWorkspaceEvents && (event === 'texpane.remoteChanged' || event === 'texpane.stateChanged'))
+      return;
     var set = pluginListeners.get(event);
     if (!set || set.size === 0) return;
     for (var handler of Array.from(set)) {

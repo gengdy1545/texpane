@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { pdfViewerText, resolvePdfViewerLocale } from '../src/pdf-viewer.js';
+import { pdfViewerText } from '../src/pdf-viewer.js';
+import { resolveUiLocale } from '../src/locale.js';
 
 describe('PDF viewer locale', () => {
   it('defaults to English and selects Simplified Chinese only for supported locales', () => {
-    expect(resolvePdfViewerLocale()).toBe('en');
-    expect(resolvePdfViewerLocale('')).toBe('en');
-    expect(resolvePdfViewerLocale('en')).toBe('en');
-    expect(resolvePdfViewerLocale('en-US')).toBe('en');
-    expect(resolvePdfViewerLocale('zh-TW')).toBe('en');
-    expect(resolvePdfViewerLocale('zh-HK')).toBe('en');
-    expect(resolvePdfViewerLocale('fr')).toBe('en');
+    expect(resolveUiLocale()).toBe('en');
+    expect(resolveUiLocale('')).toBe('en');
+    expect(resolveUiLocale('en')).toBe('en');
+    expect(resolveUiLocale('en-US')).toBe('en');
+    expect(resolveUiLocale('zh-TW')).toBe('en');
+    expect(resolveUiLocale('zh-HK')).toBe('en');
+    expect(resolveUiLocale('fr')).toBe('en');
     for (const locale of ['zh', 'zh-CN', 'zh-Hans', 'zh-SG', 'zh_CN', 'ZH-hans', 'zh-Hans-CN', 'zh-SG']) {
-      expect(resolvePdfViewerLocale(locale)).toBe('zh-CN');
+      expect(resolveUiLocale(locale)).toBe('zh-CN');
     }
   });
 

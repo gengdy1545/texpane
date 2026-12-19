@@ -6,15 +6,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ConflictError,
+  MAX_REVISION_RANGE_BYTES,
   ProjectError,
   ProjectSession,
+  ProjectWordCounter,
+  REMOTE_PROTOCOL_VERSION,
   TEXPANE_VERSION,
+  WorkspaceSession,
+  isForbiddenSegment,
+  normalizeRelativePath,
   type ProjectConfigPatch
 } from '@texpane/core';
 
 export interface TexPaneServerOptions {
   projectRoot: string;
   stateDir: string;
+  /** Treat projectRoot as a workspace containing nested LaTeX projects. */
+  workspace?: boolean;
   port?: number;
   /** Only loopback bindings are supported. */
   host?: string;
@@ -38,6 +46,10 @@ export interface TexPaneServerInfo {
 const MAX_BODY = 6 * 1024 * 1024;
 const COOKIE_NAME = 'texpane_session';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const MAX_TEX_CANDIDATES = 64;
+const HASH_RE = /^[0-9a-f]{64}$/;
+const MAX_SELECTION_DIRECTORY_LENGTH = 1024;
+const GENERATION_HEADER = 'x-texpane-generation';
 
 function json(
   res: ServerResponse,
@@ -139,7 +151,11 @@ function mapError(err: unknown): { status: number; body: Record<string, unknown>
       sync_unavailable: 404,
       tool_missing: 500,
       compile_failed: 500,
-      conflict_busy: 409
+      conflict_busy: 409,
+      no_project: 409,
+      stale_generation: 409,
+      workspace_required: 409,
+      invalid_selection: 400
     };
     return {
       status: map[err.code] ?? 500,
@@ -180,11 +196,59 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
+interface ProjectTarget {
+  child: ProjectSession;
+  workspace: WorkspaceSession | null;
+  generation: number;
+}
+
+interface SelectionRequest {
+  directory: string;
+  generation: number;
+}
+
+function parseSelectionDirectory(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_SELECTION_DIRECTORY_LENGTH) {
+    throw new HttpError(400, 'invalid_params', 'A safe workspace-relative project directory is required.');
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new HttpError(400, 'invalid_params', 'A safe workspace-relative project directory is required.');
+    }
+  }
+  if (value === '.') return '.';
+  if (value.includes('\\') || value.startsWith('/') || /^[A-Za-z]:/.test(value)) {
+    throw new HttpError(400, 'invalid_params', 'A safe workspace-relative project directory is required.');
+  }
+  const segments = value.split('/');
+  if (
+    segments.some(
+      segment => segment.length === 0 || segment === '.' || segment === '..' || isForbiddenSegment(segment)
+    )
+  ) {
+    throw new HttpError(400, 'invalid_params', 'A safe workspace-relative project directory is required.');
+  }
+  return segments.join('/');
+}
+
+function parseSelectionGeneration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new HttpError(400, 'invalid_params', 'A valid workspace selection generation is required.');
+  }
+  return value;
+}
+
 export class TexPaneServer {
-  private readonly options: Required<Pick<TexPaneServerOptions, 'port' | 'host' | 'staticDir' | 'watch'>> &
+  private readonly options: Required<
+    Pick<TexPaneServerOptions, 'port' | 'host' | 'staticDir' | 'watch' | 'workspace'>
+  > &
     TexPaneServerOptions;
   private readonly server: http.Server;
   private session!: ProjectSession;
+  private workspaceSession: WorkspaceSession | null = null;
+  private readonly wordCounters = new WeakMap<ProjectSession, ProjectWordCounter>();
+  private selectionChain: Promise<void> = Promise.resolve();
   private readonly token: string;
   private readonly sessions = new Set<string>();
   private readonly sockets = new Set<import('node:net').Socket>();
@@ -204,7 +268,8 @@ export class TexPaneServer {
       host,
       port: options.port ?? 0,
       staticDir: options.staticDir ?? defaultStaticDir(),
-      watch: options.watch !== false
+      watch: options.watch !== false,
+      workspace: options.workspace === true
     };
     this.token = options.token ?? crypto.randomBytes(24).toString('base64url');
     this.server = http.createServer((req, res) => {
@@ -233,20 +298,25 @@ export class TexPaneServer {
       host: '127.0.0.1',
       url: this.url,
       token: this.token,
-      projectRoot: this.session?.rootReal ?? this.options.projectRoot,
+      projectRoot: this.workspaceSession?.rootReal ?? this.session?.rootReal ?? this.options.projectRoot,
       stateDir: this.options.stateDir,
       version: TEXPANE_VERSION
     };
   }
 
   async start(): Promise<TexPaneServerInfo> {
-    this.session = await ProjectSession.open({
+    const sessionOptions = {
       root: this.options.projectRoot,
       stateDir: this.options.stateDir,
       watch: this.options.watch,
       externalDebounceMs: this.options.externalDebounceMs,
       serverVersion: TEXPANE_VERSION
-    });
+    };
+    if (this.options.workspace) {
+      this.workspaceSession = await WorkspaceSession.open(sessionOptions);
+    } else {
+      this.session = await ProjectSession.open(sessionOptions);
+    }
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error): void => reject(err);
       this.server.once('error', onError);
@@ -298,7 +368,124 @@ export class TexPaneServer {
     await new Promise<void>(resolve => {
       this.server.close(() => resolve());
     });
+    if (this.workspaceSession) {
+      const workspace = this.workspaceSession;
+      this.workspaceSession = null;
+      await workspace.close();
+    }
     if (this.session) await this.session.close();
+  }
+
+  // -------------------------------------------------------------- project scope
+
+  private outwardState(): ReturnType<ProjectSession['getState']> {
+    if (this.workspaceSession) return this.workspaceSession.getState();
+    return this.session.getState();
+  }
+
+  private requestedGeneration(req: IncomingMessage): number | undefined {
+    const raw = req.headers[GENERATION_HEADER];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+      throw new HttpError(400, 'invalid_params', 'A valid workspace selection generation is required.');
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new HttpError(400, 'invalid_params', 'A valid workspace selection generation is required.');
+    }
+    return value;
+  }
+
+  /**
+   * Captures the selected child for one request. In workspace mode an explicit generation header
+   * pins the request to the selection the caller acted on; mutating actions require it so a
+   * delayed request can never be applied to a different project selected in the meantime.
+   */
+  private captureTarget(req: IncomingMessage, requireGeneration = false): ProjectTarget {
+    if (this.workspaceSession) {
+      const workspace = this.workspaceSession;
+      const state = workspace.getState();
+      const selection = state.selection;
+      const child = workspace.current;
+      if (!child || !selection || selection.directory === null) {
+        throw new HttpError(409, 'no_project', 'No LaTeX project is selected in this workspace.');
+      }
+      const expected = this.requestedGeneration(req);
+      if (requireGeneration && expected === undefined) {
+        throw new HttpError(409, 'stale_generation', 'A project selection generation is required.');
+      }
+      if (expected !== undefined && expected !== selection.generation) {
+        throw new HttpError(409, 'stale_generation', 'The selected project changed. Reload and try again.');
+      }
+      return { child, workspace, generation: selection.generation };
+    }
+    return { child: this.session, workspace: null, generation: 0 };
+  }
+
+  private assertTargetCurrent(target: ProjectTarget): ProjectSession {
+    if (target.workspace) {
+      const state = target.workspace.getState();
+      if (
+        target.workspace.current !== target.child ||
+        !state.selection ||
+        state.selection.directory === null ||
+        state.selection.generation !== target.generation
+      ) {
+        throw new HttpError(409, 'stale_generation', 'The selected project changed. Reload and try again.');
+      }
+      return target.child;
+    }
+    if (this.session !== target.child) {
+      throw new HttpError(409, 'stale_generation', 'The selected project changed. Reload and try again.');
+    }
+    return target.child;
+  }
+
+  private counterFor(child: ProjectSession): ProjectWordCounter {
+    let counter = this.wordCounters.get(child);
+    if (!counter) {
+      counter = new ProjectWordCounter(child);
+      this.wordCounters.set(child, counter);
+    }
+    return counter;
+  }
+
+  private selectWorkspaceProject(
+    workspace: WorkspaceSession,
+    request: SelectionRequest
+  ): Promise<ReturnType<ProjectSession['getState']>> {
+    const run = this.selectionChain.then(async () => {
+      const before = workspace.getState();
+      if (!before.selection || before.selection.generation !== request.generation) {
+        throw new HttpError(409, 'stale_generation', 'The workspace selection changed. Reload and try again.');
+      }
+      let selected: Awaited<ReturnType<WorkspaceSession['selectProject']>>;
+      try {
+        selected = await workspace.selectProject(request.directory, request.generation);
+      } catch (err) {
+        if (err instanceof ProjectError && err.code === 'conflict') {
+          throw new HttpError(409, 'stale_generation', 'The workspace selection changed. Reload and try again.');
+        }
+        throw err;
+      }
+      const latest = workspace.getState();
+      if (
+        !selected.selection ||
+        selected.selection.directory !== request.directory ||
+        !latest.selection ||
+        latest.selection.directory !== request.directory ||
+        latest.selection.generation !== selected.selection.generation ||
+        workspace.current === null
+      ) {
+        throw new HttpError(409, 'stale_generation', 'The workspace selection changed. Reload and try again.');
+      }
+      return selected;
+    });
+    this.selectionChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   // -------------------------------------------------------------- request guards
@@ -457,7 +644,13 @@ export class TexPaneServer {
     url: URL
   ): Promise<void> {
     if (pathname === '/api/health' && method === 'GET') {
-      json(res, 200, { ok: true, name: 'texpane', version: TEXPANE_VERSION, auth: this.isAuthenticated(req) });
+      json(res, 200, {
+        ok: true,
+        name: 'texpane',
+        version: TEXPANE_VERSION,
+        protocol: REMOTE_PROTOCOL_VERSION,
+        auth: this.isAuthenticated(req)
+      });
       return;
     }
     if (pathname === '/api/auth' && method === 'POST') {
@@ -495,60 +688,263 @@ export class TexPaneServer {
     this.requireAuth(req);
 
     if (pathname === '/api/state' && method === 'GET') {
-      json(res, 200, this.session.getState());
+      json(res, 200, this.outwardState());
+      return;
+    }
+    if (pathname === '/api/select-project' && method === 'POST') {
+      const workspace = this.workspaceSession;
+      if (!workspace) {
+        throw new HttpError(409, 'workspace_required', 'Project selection is only available in workspace mode.');
+      }
+      const body = await readJsonBody(req);
+      const request: SelectionRequest = {
+        directory: parseSelectionDirectory(body.directory),
+        generation: parseSelectionGeneration(body.generation)
+      };
+      const state = await this.selectWorkspaceProject(workspace, request);
+      json(res, 200, { state });
+      return;
+    }
+    if (pathname === '/api/tex-candidates' && method === 'GET') {
+      const target = this.captureTarget(req);
+      const hash = url.searchParams.get('hash') ?? '';
+      if (!HASH_RE.test(hash)) {
+        throw new HttpError(400, 'invalid_params', 'Invalid content hash.');
+      }
+      const all = target.child.findTexCandidates(hash);
+      const candidates = all
+        .filter((file): file is string => typeof file === 'string' && file.toLowerCase().endsWith('.tex'))
+        .slice(0, MAX_TEX_CANDIDATES);
+      json(res, 200, { hash, candidates, truncated: all.length > MAX_TEX_CANDIDATES });
+      return;
+    }
+    if (pathname === '/api/refresh' && method === 'POST') {
+      const workspace = this.workspaceSession;
+      if (workspace) {
+        await readJsonBody(req);
+        await workspace.refreshDerived();
+        json(res, 200, { state: workspace.getState() });
+        return;
+      }
+      const target = this.captureTarget(req);
+      await readJsonBody(req);
+      this.assertTargetCurrent(target);
+      try {
+        await target.child.refreshDerived();
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
+      json(res, 200, { state: this.outwardState() });
+      return;
+    }
+    if (pathname === '/api/word-count' && method === 'POST') {
+      const target = this.captureTarget(req, true);
+      const body = await readJsonBody(req);
+      this.assertTargetCurrent(target);
+      let file: string | undefined;
+      if (body.file !== undefined) {
+        if (typeof body.file !== 'string' || body.file.length === 0) {
+          throw new HttpError(400, 'invalid_params', 'Open a source file in TeXPane.');
+        }
+        try {
+          file = normalizeRelativePath(body.file);
+        } catch {
+          throw new HttpError(400, 'invalid_params', 'Open a source file in TeXPane.');
+        }
+      }
+      if (body.refresh !== undefined && typeof body.refresh !== 'boolean') {
+        throw new HttpError(400, 'invalid_params', 'Invalid word count refresh flag.');
+      }
+      const refresh = body.refresh === true;
+      const child = target.child;
+      try {
+        const report = await this.counterFor(child).count(file, refresh);
+        this.assertTargetCurrent(target);
+        json(res, 200, { report });
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        if (err instanceof ProjectError) throw err;
+        if (
+          err instanceof Error &&
+          (err.message === 'Open a source file in TeXPane.' || err.message === 'Select a main document.')
+        ) {
+          throw new HttpError(400, 'invalid_params', err.message);
+        }
+        throw err;
+      }
       return;
     }
     if (pathname === '/api/config' && method === 'GET') {
-      json(res, 200, await this.session.getEffectiveConfig());
+      const target = this.captureTarget(req);
+      let config: Awaited<ReturnType<ProjectSession['getEffectiveConfig']>>;
+      try {
+        config = await target.child.getEffectiveConfig();
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
+      json(res, 200, config);
       return;
     }
     if (pathname === '/api/config' && method === 'PATCH') {
+      const target = this.captureTarget(req, true);
       const body = await readJsonBody(req);
+      this.assertTargetCurrent(target);
       const patch: ProjectConfigPatch = {};
       if ('main' in body) patch.main = body.main as string | null;
       if ('engine' in body) patch.engine = body.engine as ProjectConfigPatch['engine'];
       if ('compileMode' in body) patch.compileMode = body.compileMode as ProjectConfigPatch['compileMode'];
       if ('trusted' in body) patch.trusted = body.trusted as boolean;
-      const config = await this.session.updateConfig(patch);
-      json(res, 200, { config, state: this.session.getState() });
+      let config: Awaited<ReturnType<ProjectSession['updateConfig']>>;
+      try {
+        config = await target.child.updateConfig(patch);
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
+      json(res, 200, { config, state: this.outwardState() });
       return;
     }
     if (pathname === '/api/file' && method === 'GET') {
+      const target = this.captureTarget(req);
       const rel = url.searchParams.get('path') ?? '';
-      const file = await this.session.readFile(rel);
+      let file: Awaited<ReturnType<ProjectSession['readFile']>>;
+      try {
+        file = await target.child.readFile(rel);
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
       json(res, 200, file);
       return;
     }
     if (pathname === '/api/file' && method === 'PUT') {
+      if (this.workspaceSession) {
+        throw new HttpError(403, 'forbidden', 'File writes are disabled in workspace mode; Orca owns all saves.');
+      }
+      const target = this.captureTarget(req);
       const body = await readJsonBody(req);
+      this.assertTargetCurrent(target);
       const rel = typeof body.path === 'string' ? body.path : '';
       const content = typeof body.content === 'string' ? body.content : '';
       const expectedHash = typeof body.expectedHash === 'string' ? body.expectedHash : null;
-      const file = await this.session.saveFile(rel, content, expectedHash);
+      let file: Awaited<ReturnType<ProjectSession['saveFile']>>;
+      try {
+        file = await target.child.saveFile(rel, content, expectedHash);
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
       json(res, 200, { file });
       return;
     }
     if (pathname === '/api/compile' && method === 'POST') {
+      const target = this.captureTarget(req, true);
       await readJsonBody(req);
-      const info = this.session.enqueueCompile('manual');
-      json(res, 202, { ...info, state: this.session.getState() });
+      this.assertTargetCurrent(target);
+      const info = target.child.enqueueCompile('manual');
+      this.assertTargetCurrent(target);
+      json(res, 202, { ...info, state: this.outwardState() });
       return;
     }
     if (pathname === '/api/compile/stop' && method === 'POST') {
+      const target = this.captureTarget(req, true);
       await readJsonBody(req);
-      this.session.stopCompile();
-      json(res, 200, { ok: true, state: this.session.getState() });
+      this.assertTargetCurrent(target);
+      target.child.stopCompile();
+      this.assertTargetCurrent(target);
+      json(res, 200, { ok: true, state: this.outwardState() });
       return;
     }
     if (pathname === '/api/log' && method === 'GET') {
-      json(res, 200, { log: this.session.getLogTail(), fullLog: this.session.getFullLog() });
+      const target = this.captureTarget(req);
+      json(res, 200, { log: target.child.getLogTail(), fullLog: target.child.getFullLog() });
       return;
     }
     if (pathname.startsWith('/api/pdf/') && method === 'GET') {
-      const rev = decodeURIComponent(pathname.slice('/api/pdf/'.length));
-      const file = await this.session.getRevisionFile(rev, 'pdf');
+      const target = this.captureTarget(req);
+      const rest = pathname.slice('/api/pdf/'.length);
+      if (rest.endsWith('/chunk')) {
+        let rev: string;
+        try {
+          rev = decodeURIComponent(rest.slice(0, -'/chunk'.length));
+        } catch {
+          throw new HttpError(400, 'invalid_params', 'Invalid PDF revision identifier.');
+        }
+        if (!/^[a-z0-9][a-z0-9-]{3,63}$/.test(rev)) {
+          throw new HttpError(400, 'invalid_params', 'Invalid PDF revision identifier.');
+        }
+        const offsetRaw = url.searchParams.get('offset');
+        const lengthRaw = url.searchParams.get('length');
+        const offset = offsetRaw === null ? NaN : Number(offsetRaw);
+        const length = lengthRaw === null ? NaN : Number(lengthRaw);
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+          throw new HttpError(400, 'invalid_params', 'Invalid PDF chunk offset.');
+        }
+        if (!Number.isSafeInteger(length) || length <= 0 || length > MAX_REVISION_RANGE_BYTES) {
+          throw new HttpError(
+            400,
+            'invalid_params',
+            `PDF chunk length must be between 1 and ${MAX_REVISION_RANGE_BYTES} bytes.`
+          );
+        }
+        const child = this.assertTargetCurrent(target);
+        const current = child.getPdfInfo();
+        if (!current) {
+          throw new HttpError(409, 'no_pdf', 'This project has no successfully compiled PDF yet.');
+        }
+        if (current.rev !== rev) {
+          throw new HttpError(409, 'stale_revision', 'The PDF revision has changed; refresh the preview.');
+        }
+        let range: Awaited<ReturnType<ProjectSession['readRevisionRange']>>;
+        try {
+          range = await child.readRevisionRange(rev, offset, length);
+        } catch (err) {
+          this.assertTargetCurrent(target);
+          throw err;
+        }
+        this.assertTargetCurrent(target);
+        if (!range || (range.bytes.length === 0 && range.offset < range.size)) {
+          // If a newer PDF landed while the range was being read, report the stale revision
+          // rather than a misleading missing-revision error. An empty range is valid only at
+          // or beyond EOF, matching revision-store and the local worker.
+          this.requireSyncRevision(target, rev);
+          throw new HttpError(404, 'not_found', 'That PDF revision does not exist or is incomplete.');
+        }
+        this.requireSyncRevision(target, rev);
+        json(res, 200, {
+          rev,
+          offset: range.offset,
+          size: range.size,
+          length: range.bytes.length,
+          base64: range.bytes.toString('base64')
+        });
+        return;
+      }
+      const rev = decodeURIComponent(rest);
+      let file: string | null;
+      try {
+        file = await target.child.getRevisionFile(rev, 'pdf');
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
       if (!file) throw new HttpError(404, 'not_found', 'PDF not found.');
-      const stat = await fsp.stat(file);
+      let stat: Awaited<ReturnType<typeof fsp.stat>>;
+      try {
+        stat = await fsp.stat(file);
+      } catch (err) {
+        this.assertTargetCurrent(target);
+        throw err;
+      }
+      this.assertTargetCurrent(target);
       const headers: Record<string, string> = {
         'Content-Type': 'application/pdf',
         'Content-Length': String(stat.size),
@@ -565,20 +961,26 @@ export class TexPaneServer {
       return;
     }
     if (pathname === '/api/sync/forward' && method === 'POST') {
+      const target = this.captureTarget(req);
       const body = await readJsonBody(req);
+      this.assertTargetCurrent(target);
       const file = typeof body.file === 'string' ? body.file : '';
       const line = typeof body.line === 'number' ? body.line : NaN;
       const column = typeof body.column === 'number' ? body.column : 0;
-      const result = await this.session.forwardSync(file, line, column);
+      const result = await this.withSyncRevision(target, body.rev, () =>
+        target.child.forwardSync(file, line, column)
+      );
       json(res, 200, { result });
       return;
     }
     if (pathname === '/api/sync/reverse' && method === 'POST') {
+      const target = this.captureTarget(req);
       const body = await readJsonBody(req);
+      this.assertTargetCurrent(target);
       const page = typeof body.page === 'number' ? body.page : NaN;
       const x = typeof body.x === 'number' ? body.x : NaN;
       const y = typeof body.y === 'number' ? body.y : NaN;
-      const result = await this.session.reverseSync(page, x, y);
+      const result = await this.withSyncRevision(target, body.rev, () => target.child.reverseSync(page, x, y));
       json(res, 200, { result });
       return;
     }
@@ -587,6 +989,32 @@ export class TexPaneServer {
       return;
     }
     throw new HttpError(404, 'not_found', 'Endpoint not found.');
+  }
+
+  /** When a client pins a SyncTeX lookup to a PDF revision, reject stale lookups. */
+  private requireSyncRevision(target: ProjectTarget, value: unknown): void {
+    if (value === undefined) return;
+    const child = this.assertTargetCurrent(target);
+    if (typeof value !== 'string' || child.getPdfInfo()?.rev !== value) {
+      throw new HttpError(409, 'stale_revision', 'The PDF has been updated; locate again.');
+    }
+  }
+
+  /**
+   * Runs a SyncTeX lookup pinned to a revision and rechecks after it settles. A compile can
+   * finish while the lookup is in flight; both a late result and a late failure must report
+   * `stale_revision` instead of returning data or an error from the previous PDF.
+   */
+  private async withSyncRevision<T>(target: ProjectTarget, value: unknown, lookup: () => Promise<T>): Promise<T> {
+    this.requireSyncRevision(target, value);
+    try {
+      const result = await lookup();
+      this.requireSyncRevision(target, value);
+      return result;
+    } catch (err) {
+      this.requireSyncRevision(target, value);
+      throw err;
+    }
   }
 
   private handleSse(req: IncomingMessage, res: ServerResponse): void {
@@ -616,9 +1044,16 @@ export class TexPaneServer {
         cleanup();
       }
     };
-    const offState = this.session.on('state', state => send('state', state));
-    const offFile = this.session.on('file-changed', evt => send('file-changed', evt));
-    const offLog = this.session.on('compile-log', chunk => send('compile-log', { chunk }));
+    const workspace = this.workspaceSession;
+    const offState = workspace
+      ? workspace.on('state', state => send('state', state))
+      : this.session.on('state', state => send('state', state));
+    const offFile = workspace
+      ? workspace.on('file-changed', evt => send('file-changed', evt))
+      : this.session.on('file-changed', evt => send('file-changed', evt));
+    const offLog = workspace
+      ? workspace.on('compile-log', chunk => send('compile-log', { chunk }))
+      : this.session.on('compile-log', chunk => send('compile-log', { chunk }));
     const heartbeat = setInterval(() => {
       if (!closed) {
         try {
@@ -630,7 +1065,7 @@ export class TexPaneServer {
     }, 15000);
     req.on('close', cleanup);
     res.on('close', cleanup);
-    send('state', this.session.getState());
+    send('state', this.outwardState());
   }
 }
 

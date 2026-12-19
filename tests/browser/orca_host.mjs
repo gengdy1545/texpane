@@ -42,13 +42,38 @@ const editorDir = path.resolve(args['editor-dir']);
 const projectRoot = path.resolve(args['project-root']);
 const stateDir = path.resolve(args['state-dir']);
 const workspaceId = String(args['workspace-id']);
+const workspaceHostId = args['workspace-host-id'] ? String(args['workspace-host-id']) : 'local';
+const workspacePath = args['workspace-path'] ? String(args['workspace-path']) : projectRoot;
+const workspaceName = args['workspace-name'] ? String(args['workspace-name']) : path.basename(projectRoot);
+const workspaceKind = args['workspace-kind'] ? String(args['workspace-kind']) : 'folder';
+const secondaryWorkspaceId = args['secondary-workspace-id'] ? String(args['secondary-workspace-id']) : null;
+const secondaryWorkspaceHostId = args['secondary-workspace-host-id']
+  ? String(args['secondary-workspace-host-id'])
+  : workspaceHostId;
+const secondaryWorkspacePath = args['secondary-workspace-path']
+  ? String(args['secondary-workspace-path'])
+  : workspacePath;
+const secondaryWorkspaceName = args['secondary-workspace-name']
+  ? String(args['secondary-workspace-name'])
+  : workspaceName;
+const secondaryWorkspaceKind = args['secondary-workspace-kind']
+  ? String(args['secondary-workspace-kind'])
+  : workspaceKind;
+const unlistedWorkspaceId = args['unlisted-workspace-id'] ? String(args['unlisted-workspace-id']) : null;
 process.env.TEXPANE_STATE_DIR = stateDir;
+let refuseEditorOpen = false;
+let focusedWorkspaceId = workspaceId;
+let holdDocumentOpen = false;
+let rpcDelay = null; // { name, ms, remaining }
+const pendingDocumentOpens = [];
+const inFlightRpc = [];
 
 const handlers = new Map();
 const trace = {
   handlers: [],
   rpc: [],
   posts: [],
+  emitted: [],
   hostCalls: [],
   editorOpens: [],
   frameHostCalls: [],
@@ -110,7 +135,26 @@ function summarizeProjectState(state) {
   };
 }
 
+function redactManagedTokens(value) {
+  const copy = { ...value };
+  for (const key of ['targetToken', 'candidateToken', 'choiceToken']) {
+    if (typeof copy[key] === 'string' && copy[key].length > 0) copy[key] = '[redacted]';
+  }
+  return copy;
+}
+
 function summarizeRpcInput(name, input) {
+  // Never copy worker-scoped connection tokens or launch secrets into host traces or evidence.
+  if (
+    (name === 'texpane.managedDiscover' ||
+      name === 'texpane.managedConnect' ||
+      name === 'texpane.remoteDisconnect') &&
+    input &&
+    typeof input === 'object' &&
+    !Array.isArray(input)
+  ) {
+    return redactManagedTokens(input);
+  }
   let text;
   try {
     text = JSON.stringify(input);
@@ -130,6 +174,25 @@ function summarizeRpcInput(name, input) {
 
 function summarizeRpcOutput(name, output) {
   if (output === undefined) return null;
+  if (
+    (name === 'texpane.remoteStatus' ||
+      name === 'texpane.managedConnect' ||
+      name === 'texpane.remoteDisconnect') &&
+    output &&
+    typeof output === 'object' &&
+    !Array.isArray(output)
+  ) {
+    return redactManagedTokens(output);
+  }
+  if (name === 'texpane.managedDiscover' && output && typeof output === 'object' && !Array.isArray(output)) {
+    const copy = redactManagedTokens(output);
+    if (Array.isArray(copy.choices)) {
+      copy.choices = copy.choices.map(choice =>
+        choice && typeof choice === 'object' && !Array.isArray(choice) ? redactManagedTokens(choice) : choice
+      );
+    }
+    return copy;
+  }
   if (name === 'texpane.pdfChunk') {
     const o = output ?? {};
     return {
@@ -242,42 +305,80 @@ function sendError(res, status, code, message) {
 
 // ---------------------------------------------------------------- worker host
 
+function workspaceRows() {
+  const rows = [
+    {
+      id: workspaceId,
+      kind: workspaceKind,
+      name: workspaceName,
+      project: null,
+      projectId: null,
+      path: workspacePath,
+      branch: null,
+      hostId: workspaceHostId
+    }
+  ];
+  if (secondaryWorkspaceId) {
+    rows.push({
+      id: secondaryWorkspaceId,
+      kind: secondaryWorkspaceKind,
+      name: secondaryWorkspaceName,
+      project: null,
+      projectId: null,
+      path: secondaryWorkspacePath,
+      branch: null,
+      hostId: secondaryWorkspaceHostId
+    });
+  }
+  return rows;
+}
+
 function workspaceContext() {
+  if (unlistedWorkspaceId && focusedWorkspaceId === unlistedWorkspaceId) {
+    return {
+      workspaceId: unlistedWorkspaceId,
+      branch: 'master',
+      displayName: workspaceName,
+      terminals: []
+    };
+  }
+  const row = workspaceRows().find(entry => entry.id === focusedWorkspaceId) ?? workspaceRows()[0];
   return {
-    workspaceId,
+    workspaceId: row.id,
     branch: 'master',
-    displayName: path.basename(projectRoot),
+    displayName: row.name,
     terminals: []
   };
+}
+
+function knownWorkspaceId(id) {
+  return (
+    workspaceRows().some(row => row.id === id) || (unlistedWorkspaceId !== null && id === unlistedWorkspaceId)
+  );
 }
 
 async function workerHostCall(method, params) {
   trace.hostCalls.push({ method, params: params ?? null, at: now() });
   switch (method) {
+    case 'statusBar.update':
+      return { ok: true };
     case 'workspace.readContext':
       return workspaceContext();
     case 'workspace.list':
       return {
-        workspaces: [
-          {
-            id: workspaceId,
-            kind: 'folder',
-            name: path.basename(projectRoot),
-            project: null,
-            projectId: null,
-            path: projectRoot,
-            branch: null,
-            hostId: 'local'
-          }
-        ],
+        workspaces: workspaceRows(),
         truncated: false
       };
     case 'editor.open': {
       const payload = params ?? {};
-      if (payload.workspaceId !== workspaceId || typeof payload.path !== 'string' || !payload.path) {
+      if (!knownWorkspaceId(payload.workspaceId) || typeof payload.path !== 'string' || !payload.path) {
         throw wireError('invalid_params', 'invalid editor.open parameters');
       }
       const recorded = { workspaceId: payload.workspaceId, path: payload.path, at: now() };
+      if (refuseEditorOpen) {
+        trace.editorOpens.push({ ...recorded, refused: true });
+        throw wireError('not_permitted', 'editor.open refused by the simulated host');
+      }
       trace.editorOpens.push(recorded);
       broadcast({ type: 'host-event', event: 'editor.open', payload: recorded });
       return { opened: true };
@@ -442,13 +543,29 @@ async function handleRpc(req, res) {
   }
 
   let timer = null;
+  inFlightRpc.push({
+    seq,
+    name,
+    panelId,
+    inputSummary: entry.inputSummary,
+    at: startedAt
+  });
   try {
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => reject(wireError('timeout', `handler ${name} timed out`)), timeoutMs);
     });
-    const handlerPromise = Promise.resolve().then(() => handler(input, { panel: { id: panelId } }));
+    const handlerPromise = Promise.resolve().then(() =>
+      handler(input, {
+        panel:
+          body.panel && typeof body.panel === 'object' && !Array.isArray(body.panel) ? body.panel : { id: panelId }
+      })
+    );
     const output = await Promise.race([handlerPromise, timeoutPromise]);
     if (timer) clearTimeout(timer);
+    if (rpcDelay && rpcDelay.name === name && rpcDelay.remaining > 0) {
+      rpcDelay.remaining -= 1;
+      await new Promise(resolve => setTimeout(resolve, rpcDelay.ms));
+    }
     let outputText;
     try {
       outputText = JSON.stringify(output === undefined ? null : output);
@@ -503,6 +620,9 @@ async function handleRpc(req, res) {
       durationMs: now() - startedAt
     });
     sendError(res, 200, code, message);
+  } finally {
+    const index = inFlightRpc.findIndex(entry => entry.seq === seq);
+    if (index >= 0) inFlightRpc.splice(index, 1);
   }
 }
 
@@ -582,6 +702,16 @@ function tabSummary(tab) {
   };
 }
 
+function releasePendingDocumentOpens() {
+  for (const waiter of pendingDocumentOpens.splice(0, pendingDocumentOpens.length)) {
+    try {
+      waiter.release?.();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 async function handleDocumentOpen(req, res) {
   const body = await readJsonBody(req);
   const tabId = typeof body.tabId === 'string' && body.tabId ? body.tabId : null;
@@ -589,37 +719,52 @@ async function handleDocumentOpen(req, res) {
     sendError(res, 200, 'invalid_params', 'tabId is required');
     return;
   }
-  let tab = tabs.get(tabId);
-  if (!tab) {
-    const { rel, abs } = resolveTabPath(body.path);
-    let text;
-    try {
-      text = await fs.readFile(abs, 'utf8');
-    } catch (err) {
-      sendError(res, 200, 'not_found', `cannot read document ${rel}: ${err?.message ?? err}`);
-      return;
-    }
-    tab = {
-      tabId,
-      path: rel,
-      abs,
-      hostText: text,
-      diskText: text,
-      readOnly: false,
-      version: 1,
-      openedAt: now(),
-      lastSavedAt: null
-    };
-    tabs.set(tabId, tab);
-    trace.documents.opens.push({
-      tabId,
-      path: rel,
-      version: 1,
-      bytes: Buffer.byteLength(text, 'utf8'),
-      at: now()
+  let waiter = null;
+  if (holdDocumentOpen) {
+    waiter = { tabId, path: typeof body.path === 'string' ? body.path : null, at: now() };
+    pendingDocumentOpens.push(waiter);
+    await new Promise(resolve => {
+      waiter.release = resolve;
     });
   }
-  sendJson(res, 200, { ok: true, document: tabDocument(tab) });
+  try {
+    let tab = tabs.get(tabId);
+    if (!tab) {
+      const { rel, abs } = resolveTabPath(body.path);
+      let text;
+      try {
+        text = await fs.readFile(abs, 'utf8');
+      } catch (err) {
+        sendError(res, 200, 'not_found', `cannot read document ${rel}: ${err?.message ?? err}`);
+        return;
+      }
+      tab = {
+        tabId,
+        path: rel,
+        abs,
+        hostText: text,
+        diskText: text,
+        readOnly: false,
+        version: 1,
+        openedAt: now(),
+        lastSavedAt: null
+      };
+      tabs.set(tabId, tab);
+      trace.documents.opens.push({
+        tabId,
+        path: rel,
+        version: 1,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        at: now()
+      });
+    }
+    sendJson(res, 200, { ok: true, document: tabDocument(tab) });
+  } finally {
+    if (waiter) {
+      const index = pendingDocumentOpens.indexOf(waiter);
+      if (index >= 0) pendingDocumentOpens.splice(index, 1);
+    }
+  }
 }
 
 async function handleDocumentChange(req, res) {
@@ -807,7 +952,17 @@ function workerPost(event, payload) {
 }
 
 function buildWorkerOrca() {
+  const listeners = new Map();
   return {
+    events: {
+      on(name, handler) {
+        listeners.set(name, handler);
+        return { dispose: () => listeners.delete(name) };
+      },
+      focus() {
+        listeners.get('workspace.changed')?.({ context: workspaceContext() });
+      }
+    },
     host: {
       call: async (method, params) => workerHostCall(method, params)
     },
@@ -825,6 +980,68 @@ function buildWorkerOrca() {
     },
     log: message => console.error(`[worker] ${String(message)}`)
   };
+}
+
+// ---------------------------------------------------------------- test control
+
+async function handleControl(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendError(res, 200, err?.code ?? 'invalid_params', String(err?.message ?? err));
+    return;
+  }
+  if (typeof body.refuseEditorOpen === 'boolean') refuseEditorOpen = body.refuseEditorOpen;
+  if (typeof body.holdDocumentOpen === 'boolean') {
+    holdDocumentOpen = body.holdDocumentOpen;
+    if (!holdDocumentOpen) releasePendingDocumentOpens();
+  }
+  if (typeof body.focusedWorkspaceId === 'string') {
+    if (!knownWorkspaceId(body.focusedWorkspaceId)) {
+      sendError(res, 200, 'invalid_params', 'unknown focused workspace');
+      return;
+    }
+    focusedWorkspaceId = body.focusedWorkspaceId;
+    activeOrca.events.focus();
+  }
+  if (body.delayRpc === null) {
+    rpcDelay = null;
+  } else if (body.delayRpc !== undefined) {
+    const { name, ms, count } = body.delayRpc && typeof body.delayRpc === 'object' ? body.delayRpc : {};
+    const remaining = count === undefined ? 1 : count;
+    if (
+      typeof name !== 'string' ||
+      !NAME_RE.test(name) ||
+      typeof ms !== 'number' ||
+      !Number.isFinite(ms) ||
+      ms < 0 ||
+      ms > 30000 ||
+      !Number.isInteger(remaining) ||
+      remaining < 1 ||
+      remaining > 20
+    ) {
+      sendError(res, 200, 'invalid_params', 'invalid delayRpc');
+      return;
+    }
+    rpcDelay = { name, ms: Math.trunc(ms), remaining };
+  }
+  if (body.emit !== undefined) {
+    const { event, payload } = body.emit && typeof body.emit === 'object' ? body.emit : {};
+    if (typeof event !== 'string' || !NAME_RE.test(event)) {
+      sendError(res, 200, 'invalid_params', 'invalid emitted event');
+      return;
+    }
+    trace.emitted.push({ event, payloadSummary: summarizePostedPayload(event, payload), at: now() });
+    broadcast({ type: 'plugin-event', event, payload });
+  }
+  sendJson(res, 200, {
+    ok: true,
+    refuseEditorOpen,
+    focusedWorkspaceId,
+    holdDocumentOpen,
+    rpcDelay: rpcDelay ? { ...rpcDelay } : null
+  });
 }
 
 // ---------------------------------------------------------------- HTTP server
@@ -846,6 +1063,7 @@ async function handleRequest(req, res) {
   if (method === 'POST' && pathname === '/__orca/document/change') return handleDocumentChange(req, res);
   if (method === 'POST' && pathname === '/__orca/document/save') return handleDocumentSave(req, res);
   if (method === 'POST' && pathname === '/__orca/document/replace') return handleDocumentReplace(req, res);
+  if (method === 'POST' && pathname === '/__orca/control') return handleControl(req, res);
 
   if (method === 'GET' && pathname === '/__orca/events') {
     res.writeHead(200, {
@@ -879,12 +1097,32 @@ async function handleRequest(req, res) {
     sendJson(res, 200, {
       handlers: [...handlers.keys()].sort(),
       workspaceId,
+      workspace: {
+        id: workspaceId,
+        hostId: workspaceHostId,
+        path: workspacePath,
+        name: workspaceName,
+        kind: workspaceKind
+      },
+      workspaces: workspaceRows(),
+      focusedWorkspaceId,
+      unlistedWorkspaceId,
+      refuseEditorOpen,
+      holdDocumentOpen,
+      pendingDocumentOpens: pendingDocumentOpens.map(waiter => ({
+        tabId: waiter.tabId,
+        path: waiter.path,
+        at: waiter.at
+      })),
+      inFlightRpc: inFlightRpc.map(entry => ({ ...entry })),
+      rpcDelay: rpcDelay ? { ...rpcDelay } : null,
       projectRoot,
       stateDir,
       limits: trace.limits,
       violations: trace.violations,
       rpc: trace.rpc,
       posts: trace.posts,
+      emitted: trace.emitted,
       hostCalls: trace.hostCalls,
       editorOpens: trace.editorOpens,
       frameHostCalls: trace.frameHostCalls,
@@ -981,6 +1219,7 @@ async function main() {
   if (typeof workerModule.deactivate === 'function') deactivateWorker = workerModule.deactivate;
   activeOrca = buildWorkerOrca();
   await activate(activeOrca);
+  activeOrca.events.focus();
 
   server = http.createServer((req, res) => {
     Promise.resolve(handleRequest(req, res)).catch(err => {

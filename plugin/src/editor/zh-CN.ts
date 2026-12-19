@@ -1,6 +1,15 @@
 // English keys double as the default UI copy. Only values are localized.
 export const zhCN = {
-  'This workspace cannot run TeXPane locally.': '当前工作区不支持在本机运行 TeXPane。',
+  'This file did not match a file in the selected project. Check the project, save the file and refresh the preview.':
+    '在所选项目中未匹配到当前文件。请检查项目，保存文件后刷新预览。',
+  'This workspace cannot be opened as a local project.': '当前工作区无法作为本地项目打开。',
+  Disconnected: '已断开连接',
+  'Could not identify this document. Refresh the preview to try again.': '暂时无法识别当前文件，请刷新预览重试。',
+  'Could not read the remote project. Refresh the preview to try again.': '暂时无法读取远程项目，请刷新预览重试。',
+  'Connect this remote workspace in the TeXPane sidebar to compile and preview.':
+    '请在 TeXPane 侧栏中连接此远程工作区以编译和预览。',
+  'Connecting to the remote workspace…': '正在连接远程工作区…',
+  'This editor is bound to a different workspace.': '当前编辑器已绑定到其他工作区，无法切换。',
   'TeXPane Editor': 'TeXPane 编辑器',
   Compile: '编译',
   Ready: '就绪',
@@ -51,25 +60,23 @@ export const zhCN = {
   'Compile to preview the PDF.': '点击编译按钮生成 PDF。',
   Stop: '停止',
   'Stop compilation': '停止编译',
-  'Save this document and reopen it in its workspace.': '未能确认文档所属项目。请保存后在对应工作区重新连接。',
-  'Open the correct workspace and refresh to connect this document.':
-    '当前文档未绑定。请切换到所属工作区，点击刷新。',
-  'Open a local project in Orca to use TeXPane.':
-    '当前工作区不是本机本地工作区，TeXPane 无法在这里访问项目目录。请改用本地工作区，或使用 TeXPane 本地工作区启动入口。',
+  'Open a local project or connect a remote workspace in the TeXPane sidebar.':
+    '请在 Orca 中打开本地项目，或在 TeXPane 侧栏中连接远程工作区。',
+  'Select a project in the TeXPane sidebar to edit and compile.': '请在 TeXPane 侧栏选择项目后编辑和编译。',
+  'Select a project in the TeXPane sidebar to preview the PDF.': '请在 TeXPane 侧栏选择项目后预览 PDF。',
+  'Connecting to the selected project…': '正在连接所选项目…',
   'This workspace does not support the TeXPane editor.': '当前工作区无法使用 TeXPane 自定义编辑器。',
   'Multiple TeX files have identical contents.': '有多个内容完全相同的 .tex 文件，无法安全判断当前文件。',
   'SyncTeX found no matching PDF location.': 'SyncTeX 未找到对应的 PDF 位置。',
   'Double-click text in the PDF to choose a location.': '当前区域未找到可定位的内容，请双击 PDF 正文。',
   'SyncTeX found no matching source line.': 'SyncTeX 未找到对应的源码位置。',
-  'Connect the editor to a local workspace first.': '当前编辑器尚未连接到本地工作区。',
+  'Connect the editor to a workspace first.': '当前编辑器尚未连接到工作区。',
   'Show editor and PDF': '返回并排编辑',
   'Open this document in the TeXPane editor in Orca Desktop.':
     '此视图需要在 Orca 桌面自定义编辑器框架中打开（当前客户端未提供文档会话）。请切换到 TeXPane 本地工作区模式，或在 Orca 桌面中启用 TeXPane 编辑器。',
   'Orca cannot connect to the TeXPane worker.':
     '当前宿主未提供插件请求接口，无法连接 TeXPane 工作进程。请使用 TeXPane 本地工作区模式。',
   'Missing editor container.': '编辑器容器缺失，无法启动 TeXPane 编辑器。',
-  'Run bin/texpane on the project host and forward its loopback port over SSH.':
-    '远程项目请在项目主机上运行 bin/texpane，再通过 SSH 转发回环端口。',
   'Make their contents distinct and reopen the file.': '请让各文件内容不同后再重新打开。',
   'Use Orca Desktop or launch the standalone workspace with bin/texpane.':
     '请使用 Orca 桌面版，或通过 bin/texpane 启动本地工作区。',
@@ -80,10 +87,11 @@ export const zhCN = {
   'Page {0} of {1}': '第 {0} 页，共 {1} 页',
   'Could not read project state. {0}': '无法读取项目状态：{0}',
   'Could not identify this document. {0}': '无法计算文档指纹：{0}',
-  'Could not connect to the local workspace. {0}':
-    '无法初始化项目绑定：{0}。请确认已在 Orca 本地工作区中打开该项目；也可以在本地工作区模式中预览。',
+  'Could not connect to the workspace. {0}': '无法连接到工作区：{0}',
   'Could not locate the PDF position. {0}': '无法定位 PDF：{0}',
   'Could not open the source file. {0}': '无法打开源文件：{0}',
+  'Could not open {0}. Open it in Orca and use Go to source to reach line {1}.':
+    '无法打开 {0}。请在 Orca 中打开该文件，再使用“定位源码”跳转到第 {1} 行。',
   'Opened {0} at line {1}. If needed, switch to TeXPane to follow the jump.':
     '已定位到 {0} 第 {1} 行。若系统打开源码视图，切换到 TeXPane 即可跳转。',
   'Could not locate the source. {0}': '无法定位源码：{0}',

@@ -4,13 +4,13 @@ import { ApiClient, ApiError, type SyncConflictPayload } from './api.js';
 import {
   PdfViewer,
   TexEditor,
-  resolvePdfViewerLocale,
+  resolveUiLocale,
   translator,
   translateShell,
   type PdfStatus
 } from '@texpane/editor';
 
-const chinese = resolvePdfViewerLocale(navigator.language) === 'zh-CN';
+const chinese = resolveUiLocale(navigator.language) === 'zh-CN';
 const t = translator(zhCN, chinese);
 if (chinese) translateShell(document, zhCN);
 

@@ -20,6 +20,7 @@ import {
 } from 'orca';
 import type { WordCategory, WordReport, WordScope, WordStats } from '../../packages/core/src/word-count-types.js';
 import { panelMessages, type PanelMessages } from './panel-messages.js';
+import { acceptsEditorLocation, isSelectionChangeError } from './sidebar-model.js';
 
 const CATEGORIES: readonly WordCategory[] = [
   'body',
@@ -142,6 +143,8 @@ interface CachedReport {
 }
 
 const workspaceAtom = atom<string | null>(null);
+/** Selection generation the counts belong to; null until a project is selected. */
+const generationAtom = atom<number | null>(null);
 const openAtom = atom('texpane.wordCount.open', false);
 const settingsOpenAtom = atom('texpane.wordCount.settings', false);
 const reportAtom = atom<CachedReport | null>(null);
@@ -152,17 +155,38 @@ const prefsAtom = atom<WordPrefs>('texpane.wordCount.prefs', defaultPrefs(), {
   version: 1
 });
 
-/** Syncs the workspace the word-count section counts, resetting stale state. */
-export function setWordWorkspace(id: string | null): void {
-  if (read(workspaceAtom) === id) return;
+/**
+ * Syncs the workspace and selected-project generation the section counts. Any change drops the
+ * cached report and pending work, then reloads once if the section is open.
+ */
+export function setWordScope(id: string | null, selectionGeneration: number | null): void {
+  const nextGeneration = id === null ? null : selectionGeneration;
+  if (read(workspaceAtom) === id && read(generationAtom) === nextGeneration) return;
   cancelPending();
   ++requestSeq;
   set(workspaceAtom, id);
+  set(generationAtom, nextGeneration);
   set(reportAtom, null);
   set(errorAtom, null);
   set(busyAtom, false);
   lastFile = null;
   stale = false;
+  if (id === null || nextGeneration === null || !read(openAtom)) return;
+  if (panelVisible()) scheduleLoad();
+  else stale = true;
+}
+
+/**
+ * Reloads a report that became stale while the panel tab was hidden. The component reads
+ * `ctx.visible`, so Orca rerenders it when the tab is shown again and the panel calls this on
+ * that transition instead of waiting for another worker event.
+ */
+export function notifyWordCountVisible(): void {
+  if (!visibleReader || !panelVisible()) return;
+  if (!read(openAtom) || !stale) return;
+  if (!read(workspaceAtom) || read(generationAtom) === null) return;
+  cancelPending();
+  void loadReport(currentPrefs().scope, false);
 }
 
 /** Clears the cached report when the workspace changes or the panel is disposed. */
@@ -170,6 +194,7 @@ export function resetWordCount(): void {
   cancelPending();
   ++requestSeq;
   set(workspaceAtom, null);
+  set(generationAtom, null);
   set(reportAtom, null);
   set(errorAtom, null);
   set(busyAtom, false);
@@ -207,25 +232,34 @@ function currentPrefs(): WordPrefs {
 
 async function loadReport(scope: WordScope, refresh = false): Promise<void> {
   const ws = read(workspaceAtom);
-  if (!ws) return;
+  const selectionGeneration = read(generationAtom);
+  if (!ws || selectionGeneration === null) return;
   const seq = ++requestSeq;
   set(busyAtom, true);
   set(errorAtom, null);
   try {
-    const input = refresh ? { workspaceId: ws, scope, refresh: true } : { workspaceId: ws, scope };
+    const input = {
+      workspaceId: ws,
+      scope,
+      generation: selectionGeneration,
+      ...(refresh ? { refresh: true } : {})
+    };
     const report = (await plugin.request('texpane.wordCount', input)) as WordReport;
     if (seq !== requestSeq) return;
-    if (read(workspaceAtom) !== ws || currentPrefs().scope !== scope) return;
+    if (read(workspaceAtom) !== ws || read(generationAtom) !== selectionGeneration) return;
+    if (currentPrefs().scope !== scope) return;
     set(reportAtom, { workspaceId: ws, scope, report });
     set(busyAtom, false);
     stale = false;
   } catch (err) {
     if (seq !== requestSeq) return;
-    if (read(workspaceAtom) !== ws || currentPrefs().scope !== scope) return;
+    if (read(workspaceAtom) !== ws || read(generationAtom) !== selectionGeneration) return;
+    if (currentPrefs().scope !== scope) return;
     set(busyAtom, false);
     set(reportAtom, null);
-    set(errorAtom, describeError(err));
     stale = true;
+    // A changed selection is reported by the panel's own state refresh; never flash it as a failure.
+    if (!isSelectionChangeError(err)) set(errorAtom, describeError(err));
   }
 }
 
@@ -275,7 +309,7 @@ function openChanged(open: boolean): void {
     return;
   }
   const ws = read(workspaceAtom);
-  if (!ws) return;
+  if (!ws || read(generationAtom) === null) return;
   const prefs = currentPrefs();
   const cached = read(reportAtom);
   const valid = cached && cached.workspaceId === ws && cached.scope === prefs.scope;
@@ -313,7 +347,7 @@ export function setupWordCount(ctx: PanelContext): void {
   );
   ctx.subscriptions.push(
     plugin.on('texpane.editorLocation', event => {
-      if (!read(workspaceAtom) || event.workspaceId !== read(workspaceAtom)) return;
+      if (!acceptsEditorLocation(event, read(workspaceAtom), read(generationAtom))) return;
       const scope = currentPrefs().scope;
       if (scope === 'project') return;
       if (scope === 'file') {
@@ -337,19 +371,20 @@ export function setupWordCount(ctx: PanelContext): void {
   });
 }
 
-function revealSection(workspaceId: string, file: string, line: number): void {
+function revealSection(workspaceId: string, selectionGeneration: number, file: string, line: number): void {
   const seq = requestSeq;
   void (async () => {
     try {
       const result = await plugin.request('texpane.reveal', {
         workspaceId,
+        generation: selectionGeneration,
         file,
         line: line || 1,
         column: null
       });
       if (result?.error) throw new Error(result.error);
     } catch (err) {
-      if (seq === requestSeq && read(workspaceAtom) === workspaceId) {
+      if (seq === requestSeq && read(workspaceAtom) === workspaceId && !isSelectionChangeError(err)) {
         set(errorAtom, describeError(err));
       }
     }
@@ -368,6 +403,7 @@ export function WordCountSection() {
   const m = panelMessages(env.locale);
   const scopeOptionsList = scopeOptions(m);
   const workspaceId = read(workspaceAtom);
+  const selectionGeneration = read(generationAtom);
   const open = read(openAtom);
   const prefs = normalizePrefs(read(prefsAtom));
   const cached = read(reportAtom);
@@ -392,13 +428,13 @@ export function WordCountSection() {
   return (
     <Collapsible title={title} open={open} onChange={(value: boolean) => openChanged(value)}>
       {open && (
-        <Stack gap="md">
+        <Stack gap="sm">
           <Row gap="sm" align="center" justify="between">
             <Text size="sm" muted>
               {scopeOptionsList.find(item => item.value === prefs.scope)?.label}
             </Text>
             <Row gap="xs" align="center">
-              {busy && <Spinner label={m.counting} labelHidden />}
+              {busy && report && <Spinner label={m.counting} labelHidden />}
               <IconButton
                 label={m.refresh}
                 tooltip={m.refreshCount}
@@ -478,28 +514,28 @@ export function WordCountSection() {
 
           {report && (
             <Stack gap="md">
-              <Stack gap="xs">
-                <Row gap="lg" wrap>
-                  <Row gap="xs" align="center">
+              <Stack gap="sm">
+                <Grid columns={2} gap="sm">
+                  <Stack gap="xs">
+                    <Text weight="semibold">{String(tally.en)}</Text>
                     <Text size="sm" muted>
                       {m.englishWords}
                     </Text>
-                    <Text weight="semibold">{String(tally.en)}</Text>
-                  </Row>
-                  <Row gap="xs" align="center">
+                  </Stack>
+                  <Stack gap="xs">
+                    <Text weight="semibold">{String(tally.zh)}</Text>
                     <Text size="sm" muted>
                       {m.chineseCharacters}
                     </Text>
-                    <Text weight="semibold">{String(tally.zh)}</Text>
-                  </Row>
-                </Row>
-                <Row gap="md" wrap>
+                  </Stack>
+                </Grid>
+                <Grid columns={2} gap="xs">
                   {tally.units.map(unit => (
                     <Text key={unit.label} size="sm" muted>
                       {unitText(unit)}
                     </Text>
                   ))}
-                </Row>
+                </Grid>
               </Stack>
 
               {prefs.showBreakdown && (
@@ -532,7 +568,9 @@ export function WordCountSection() {
                           title={section.title || m.untitled}
                           description={summaryText(part, env.locale)}
                           onPress={() => {
-                            if (workspaceId) revealSection(workspaceId, section.file, section.line);
+                            if (workspaceId && selectionGeneration !== null) {
+                              revealSection(workspaceId, selectionGeneration, section.file, section.line);
+                            }
                           }}
                         />
                       );

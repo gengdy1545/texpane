@@ -5,6 +5,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const flows = [
   ['tests/browser/browser_flow.py'],
   ['tests/browser/orca_flow.py'],
+  ['tests/browser/remote_flow.py'],
   ['tests/browser/long_pdf.py'],
   ['tests/browser/reading_position.py'],
   ['benchmarks/pdf.py', '--check']

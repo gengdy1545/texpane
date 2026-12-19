@@ -1,8 +1,29 @@
 # Using TeXPane
 
+This guide covers the TeXPane panel and editor in Orca. For the standalone browser workspace see [Browser workspace](browser-workspace.md).
+
+## Choose a project
+
+TeXPane discovers LaTeX projects only inside the current Orca workspace. It does not scan outside the workspace or follow symbolic links. Automatic selection applies only when the scan is complete and exactly one project is found.
+
+- **One project** opens automatically, including a project in a subdirectory. The panel hides the project selector.
+- **Several projects** appear in the **Project** menu. Select one to load its settings and preview.
+- **No project detected** shows **Choose main file** when the workspace contains readable `.tex` files. Pick a file and click **Use this file**. Its parent directory becomes the project. After adding files, click **Scan again**.
+- **Incomplete scan** leaves the selection to you and warns that some results may be missing.
+
+Selecting a project switches the project controls, main file, outline, word count, diagnostics and compilation settings to that project. Each project keeps its own settings and compilation consent. Choosing or changing a project does not trust it or enable compilation. For a remote workspace, connect first; TeXPane then discovers projects inside the connected workspace. See [remote workspaces](remote-development.md).
+
+### Choose a main file
+
+Open **Main file** to see the detected document roots. The menu stays available even if TeXPane finds only one root or none at all. For files with the same name, check the project-relative path.
+
+To use a file that is missing from the list, choose **Choose another .tex file…**, select it in the tree and click **Use this file**. The tree excludes nested projects. Switch projects first if the document belongs to another project.
+
+After a manual choice, **Restore automatic selection** lets TeXPane pick the document root again.
+
 ## Edit and build
 
-Orca owns the document and disk saves. Choose TeXPane when opening a `.tex` file, or keep using Orca's text editor. TeXPane leaves ordinary PDF files alone. Save before compiling manually. Choose the [build mode](configuration.md) in the project sidebar.
+Orca owns the document and disk saves. Choose TeXPane when opening a `.tex` file, or keep using Orca's text editor. TeXPane leaves ordinary PDF files alone. Save before compiling manually. Choose the project, main file, engine and **When to compile** in the project sidebar; see [Choose a project](#choose-a-project) and [configuration](configuration.md).
 
 Click an outline entry or a diagnostic to open its source line. If the file opens in Orca's text editor, switch to TeXPane to follow the pending jump. If edits overlap with changes on disk, review both versions between the conflict markers before saving.
 
@@ -18,26 +39,12 @@ Click an outline entry or a diagnostic to open its source line. If the file open
 
 Expand **Word count** for English words and Chinese characters. The default includes the body and abstract. Adjust the scope and categories to include headings, captions, references or appendices. Equations and citations have separate counts.
 
-Project and file counts use saved content. Selection counts use the current editor buffer. Only totals cross the worker bridge for a selection. The built-in counter works without compilation. A current BibTeX build supplies external references. Macros and dynamic includes can make counts approximate.
+Project and file counts use saved content for the selected project. Selection counts use the current editor buffer. For a selection, only totals are returned to the panel. The built-in counter works without compilation. A current BibTeX build supplies external references. Macros and dynamic includes can make counts approximate.
 
 ## Remote projects
 
-The desktop worker cannot run a compiler through Orca's remote workspace API. It rejects remote paths. For an SSH project, run the standalone workspace on the machine that holds the files and TeX installation.
+For a paired Orca Linux worktree, open the remote workspace and open the TeXPane panel. TeXPane reads Orca metadata without starting OpenSSH. If Orca identifies the workspace host, the panel shows the verified environment and **Connect**. If Orca cannot identify it, choose an **Environment**; TeXPane queries only that environment. Click **Connect** to start a temporary matching service on the project host with a same-port loopback tunnel. After connecting, choose a project inside the workspace as described in [Choose a project](#choose-a-project). Use **Disconnect** to end the session.
 
-From the TeXPane checkout on that machine, run
+Compilation is disabled for each remote project until you enable it separately for a trusted project. Disconnecting or losing the SSH session stops the temporary service and removes its ephemeral state. Reconnecting starts fresh state and rediscovers projects. See [remote workspaces](remote-development.md) for prerequisites, connection steps, recovery, limits and security.
 
-```sh
-npm ci
-npm run build
-bin/texpane --project /path/to/project --port 43127
-```
-
-On your computer, forward the same loopback port.
-
-```sh
-ssh -N -L 127.0.0.1:43127:127.0.0.1:43127 user@host
-```
-
-Open the full launch URL in your local browser, including the token fragment. Keep it private. Matching ports allow the server to check the Host header. Stop the server and tunnel when finished.
-
-For a local browser session, omit the tunnel and let the launcher select a port. See [security](../SECURITY.md) for the trust model.
+Orca remote workspaces use only managed SSH. For browser editing on a project host see [browser workspace](browser-workspace.md). Review [security](../SECURITY.md) for the trust model.

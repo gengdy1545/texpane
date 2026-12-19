@@ -138,6 +138,23 @@ export interface EffectiveConfig {
   watched: boolean;
 }
 
+/**
+ * Workspace-relative project choice and bounded folder alternatives. Only workspace sessions
+ * expose this; standalone project sessions omit it entirely.
+ */
+export interface ProjectSelection {
+  /** Selected project directory (workspace-relative POSIX); null when no project is selected. */
+  directory: string | null;
+  /** Deduplicated detected directories with usable mains; '.' denotes the workspace root. */
+  projects: string[];
+  /** Bounded additional folder choices (always including the workspace root or a project root). */
+  folders: string[];
+  /** Positive safe integer that changes on project change or invalidation. */
+  generation: number;
+  /** True when bounded discovery or listing did not cover the entire workspace. */
+  truncated: boolean;
+}
+
 export interface ProjectState {
   projectRoot: string;
   projectName: string;
@@ -154,6 +171,10 @@ export interface ProjectState {
   updatedAt: number;
   watchEnabled: boolean;
   serverVersion: string;
+  /** Present only on workspace sessions. */
+  selection?: ProjectSelection;
+  /** Workspace-relative .tex files for manual selection when no project was detected. */
+  fallbackFiles?: string[];
 }
 
 export interface FileChangedEvent {

@@ -42,10 +42,15 @@ async function run(count) {
     }
     await fs.writeFile(path.join(root, 'main.tex'), [...lines, '\\end{document}'].join('\n'));
     activate({
+      events: { on: () => ({ dispose() {} }) },
       host: {
         call: async method => {
+          if (method === 'statusBar.update') return { ok: true };
           if (method === 'workspace.list')
-            return { workspaces: [{ id, hostId: 'local', path: root, name: 'benchmark' }] };
+            return {
+              workspaces: [{ id, kind: 'folder', hostId: 'local', path: root, name: 'benchmark' }],
+              truncated: false
+            };
           if (method === 'workspace.readContext') return { workspaceId: id };
           throw new Error(method);
         }
@@ -59,6 +64,8 @@ async function run(count) {
     });
     const open = await measure(() => request('getState'));
     assert.equal(open.result.mainFile, 'main.tex');
+    const generation = open.result.selection.generation;
+    assert.equal(typeof generation, 'number');
     const stateBytes = Buffer.byteLength(JSON.stringify(open.result));
     const text = section(1);
     const fingerprint = {
@@ -69,9 +76,9 @@ async function run(count) {
     };
     const bind = await measure(() => request('editorInit', { fingerprint }));
     assert.equal(bind.result.path, target);
-    const mode = await measure(() => request('updateConfig', { compileMode: 'manual' }));
+    const mode = await measure(() => request('updateConfig', { compileMode: 'manual', generation }));
     assert.equal(mode.result.config.compileMode, 'manual');
-    const words = await measure(() => request('wordCount', { scope: 'project' }));
+    const words = await measure(() => request('wordCount', { scope: 'project', generation }));
     assert.equal(words.result.stats.words.body.zh, Math.min(count - 1, 100) * 40);
     const edit = await measure(async () => {
       const start = performance.now();

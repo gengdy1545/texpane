@@ -1,9 +1,9 @@
 {
   "name": "texpane",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Local LaTeX editing, compilation and PDF preview for Orca and the browser.",
+  "description": "LaTeX editing, compilation and PDF preview for Orca and the browser, locally or on a remote project host.",
   "workspaces": [
     "packages/*"
   ],
