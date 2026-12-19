@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -221,6 +222,140 @@ describe('ProjectSession', () => {
       expect(fresh.content).toContain('Agent edit.');
       await expect(session.saveFile('../outside.tex', 'x')).rejects.toMatchObject({ code: 'invalid_path' });
       await expect(session.readFile('private/x.tex')).rejects.toMatchObject({ code: 'forbidden_path' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('preserves an external replacement while a save is staged', async () => {
+    const session = await openSession();
+    const chmod = fs.chmod;
+    const stage = vi.spyOn(fs, 'chmod').mockImplementationOnce(async (tmpFile, mode) => {
+      await chmod(tmpFile, mode);
+      await writeText(root, 'external.tmp', 'new external version');
+      await fs.rename(path.join(root, 'external.tmp'), path.join(root, 'main.tex'));
+    });
+    try {
+      const file = await session.readFile('main.tex');
+      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
+        code: 'conflict',
+        currentContent: 'new external version'
+      });
+      expect((await session.readFile(file.path)).content).toBe('new external version');
+      expect((await fs.readdir(root)).filter(name => name.includes('.texpane-'))).toEqual([]);
+    } finally {
+      stage.mockRestore();
+      await session.close();
+    }
+  });
+
+  it('recovers the actual file displaced after the final content check', async () => {
+    const session = await openSession();
+    const rename = fsSync.renameSync;
+    const commit = vi.spyOn(fsSync, 'renameSync').mockImplementationOnce((from, to) => {
+      const replacement = path.join(root, 'replacement.tmp');
+      fsSync.writeFileSync(replacement, 'external at commit');
+      rename(replacement, from);
+      rename(from, to);
+    });
+    try {
+      const file = await session.readFile('main.tex');
+      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
+        code: 'conflict',
+        currentContent: 'external at commit'
+      });
+      expect((await session.readFile(file.path)).content).toBe('external at commit');
+      expect((await fs.readdir(root)).filter(name => name.includes('.texpane-'))).toEqual([]);
+    } finally {
+      commit.mockRestore();
+      await session.close();
+    }
+  });
+
+  it('never overwrites a new file created during replacement and keeps the displaced original', async () => {
+    const session = await openSession();
+    const rename = fsSync.renameSync;
+    const commit = vi.spyOn(fsSync, 'renameSync').mockImplementationOnce((from, to) => {
+      rename(from, to);
+      fsSync.writeFileSync(from, 'other writer');
+    });
+    try {
+      const file = await session.readFile('main.tex');
+      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
+        code: 'conflict_busy'
+      });
+      expect((await session.readFile(file.path)).content).toBe('other writer');
+      const recovery = (await fs.readdir(root)).filter(name => name.endsWith('.tmp.previous'));
+      expect(recovery).toHaveLength(1);
+      expect(await fs.readFile(path.join(root, recovery[0]!), 'utf8')).toBe(file.content);
+    } finally {
+      commit.mockRestore();
+      await session.close();
+    }
+  });
+
+  it('saves without hard-link support while still refusing to replace an existing file', async () => {
+    const session = await openSession();
+    const links = vi.spyOn(fsSync, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('links unavailable'), { code: 'ENOTSUP' });
+    });
+    try {
+      const file = await session.readFile('main.tex');
+      await session.saveFile(file.path, 'updated', file.hash);
+      expect((await session.readFile(file.path)).content).toBe('updated');
+    } finally {
+      links.mockRestore();
+      await session.close();
+    }
+  });
+
+  it('merges independent updates across sessions without restoring revoked consent', async () => {
+    const first = await openSession();
+    await first.updateConfig({ trusted: true });
+    const other = await openSession();
+    try {
+      await Promise.all([first.updateConfig({ trusted: false }), other.updateConfig({ compileMode: 'manual' })]);
+      const reopened = await openSession();
+      try {
+        expect(reopened.getState().config).toMatchObject({ trusted: false, compileMode: 'manual' });
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await Promise.all([first.close(), other.close()]);
+    }
+  });
+
+  it('rechecks persisted consent before starting a tool in another open session', async () => {
+    const first = await openSession();
+    await first.updateConfig({ trusted: true, compileMode: 'manual' });
+    const other = await openSession();
+    try {
+      await first.updateConfig({ trusted: false });
+      other.enqueueCompile('manual');
+      await other.whenIdle();
+      expect(await calls()).toEqual([]);
+      expect(other.getState().trusted).toBe(false);
+      expect((await other.updateConfig({ engine: 'xelatex' })).trusted).toBe(false);
+    } finally {
+      await Promise.all([first.close(), other.close()]);
+    }
+  });
+
+  it('keeps a running build stoppable if its only main disappears', async () => {
+    await fs.rm(path.join(root, 'alt.tex'));
+    process.env.TEXPANE_TEST_SLEEP = '5';
+    const session = await openSession();
+    try {
+      await session.updateConfig({ trusted: true });
+      session.enqueueCompile('manual');
+      await waitFor(async () => (await calls()).includes('SLEEP_START'), 3000);
+      session.enqueueCompile('manual');
+      await session.saveFile('main.tex', '% temporarily empty');
+      expect(session.getState().compile).toMatchObject({ running: true, queued: false, status: 'running' });
+      session.stopCompile();
+      await session.whenIdle();
+      expect(session.getState().compile.status).toBe('stopped');
     } finally {
       await session.close();
     }

@@ -183,11 +183,11 @@ describe('ProjectSession incremental index', () => {
       expect(session.getState().mainFile).toBe('alt.tex');
       expect(session.getState().outline.map(o => o.title)).toEqual(['Alt']);
 
-      // Save: only the saved file is read for conflict detection; no full scan or outline reread.
+      // Check the same file before and after staging, without rescanning unrelated sources.
       reads.length = 0;
       const oldContent = '\\section{Part A}\nOriginal text.\n';
       await session.saveFile('sections/a.tex', '\\section{Part A}\nSaved text.\n', rawHash(oldContent));
-      expect(reads).toEqual([path.join(realRoot, 'sections/a.tex')]);
+      expect(reads).toEqual([path.join(realRoot, 'sections/a.tex'), path.join(realRoot, 'sections/a.tex')]);
 
       // Watched external edit: one read for change detection, incremental index update after.
       reads.length = 0;

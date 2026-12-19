@@ -6,12 +6,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import chokidar, { type FSWatcher } from 'chokidar';
 import {
-  applyConfigPatch,
+  patchStoredConfig,
   DEFAULT_PROJECT_CONFIG,
   FileProjectConfigStore,
   type ProjectConfigStore
 } from './config-store.js';
 import { buildLatexmkArgs, findExecutable, runLatexmkCompile } from './compile.js';
+import { commitSource } from './save-source.js';
 import { ConflictError, ProjectError } from './errors.js';
 import {
   ALLOWED_SOURCE_EXTENSIONS,
@@ -77,6 +78,8 @@ export interface ProjectSessionOptions {
   /** TeXPane state directory; must be outside the project root. */
   stateDir: string;
   configStore?: ProjectConfigStore;
+  /** Relative roots owned by other standalone sessions on this host. */
+  nestedProjects?: readonly string[];
   /** Test hook: override external-change debounce. */
   externalDebounceMs?: number;
   serverVersion?: string;
@@ -171,7 +174,7 @@ export class ProjectSession {
 
   private constructor(
     options: ProjectSessionOptions,
-    scope: InternalSessionScope = { workspaceAnchor: null, nestedProjects: [] }
+    scope: InternalSessionScope = { workspaceAnchor: null, nestedProjects: options.nestedProjects ?? [] }
   ) {
     this.rootReal = options.root;
     this.projectName = path.basename(options.root);
@@ -277,6 +280,14 @@ export class ProjectSession {
       if (this.closed) return;
       if (sameProjects(this.nestedProjectExcludes, normalized)) return;
       this.nestedProjectExcludes = normalized;
+      if (this.workspaceAnchor === null) {
+        this.clearExternalCompileTimer();
+        if (this.currentRun && this.isInNestedProject(this.currentRun.mainFile)) this.stopCompile();
+        // Re-index newly included files even if they changed while excluded.
+        await this.scanAndParse();
+        this.emitState();
+        return;
+      }
       await this.clearStalePinnedMain();
       if (this.closed) return;
       this.applyDerivedFromIndex();
@@ -377,6 +388,7 @@ export class ProjectSession {
       const entries = new Map<string, FileMetadata>();
       const readVersions = new Map<string, number>();
       const scanFile = async (rel: string) => {
+        if (this.workspaceAnchor === null && this.isInNestedProject(rel)) return;
         const versionBefore = this.changeVersions.get(rel) ?? 0;
         const metadata = await this.readPathMetadata(rel);
         const versionAfter = this.changeVersions.get(rel) ?? 0;
@@ -447,7 +459,7 @@ export class ProjectSession {
     const persist = this.configChain.then(async () => {
       try {
         await this.verifyRootIdentity();
-        await this.configStore.save(this.rootReal, { ...this.config });
+        await patchStoredConfig(this.configStore, this.rootReal, { main: null }, rel);
       } catch {
         /* best effort */
       }
@@ -696,6 +708,7 @@ export class ProjectSession {
       if (hash === diskHash) {
         // Nothing to write, but still refresh metadata for callers.
         const current = await this.readFile(resolved.rel);
+        if (current.hash !== diskHash) throw new ConflictError(current.content, current.hash);
         return current;
       }
       const dir = path.dirname(resolved.abs);
@@ -704,12 +717,19 @@ export class ProjectSession {
         `.${path.basename(resolved.abs)}.texpane-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`
       );
       try {
-        await fs.writeFile(tmp, buffer, { mode: stat.mode & 0o777 });
+        await fs.writeFile(tmp, buffer, { mode: stat.mode & 0o777, flag: 'wx' });
         await fs.chmod(tmp, stat.mode & 0o777);
-        await fs.rename(tmp, resolved.abs);
+        await this.resolveProjectPath(resolved.rel, {
+          mustExist: true,
+          forWrite: true,
+          extensions: ALLOWED_SOURCE_EXTENSIONS
+        });
+        await commitSource(resolved.abs, tmp, diskHash);
       } catch (err) {
-        await fs.rm(tmp, { force: true }).catch(() => undefined);
+        if (err instanceof ProjectError) throw err;
         throw new ProjectError('bad_request', `Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        await fs.rm(tmp, { force: true }).catch(() => undefined);
       }
       const now = Date.now();
       this.knownHashes.set(resolved.rel, hash);
@@ -754,21 +774,20 @@ export class ProjectSession {
         mustExist: true,
         extensions: ['.tex']
       });
-      if (this.workspaceAnchor !== null && this.isInNestedProject(resolved.rel)) {
+      if (this.isInNestedProject(resolved.rel)) {
         throw new ProjectError('not_allowed', 'The main file belongs to a separate nested project.');
       }
       normalized.main = resolved.rel;
     }
     let next: ProjectConfig;
     try {
-      next = applyConfigPatch(this.config, normalized);
+      next = await patchStoredConfig(this.configStore, this.rootReal, normalized);
     } catch (err) {
       if (err instanceof PathError) throw new ProjectError(err.code, err.message);
       if (err instanceof ProjectError) throw err;
       throw new ProjectError('bad_request', err instanceof Error ? err.message : String(err));
     }
     const previous = this.config;
-    await this.configStore.save(this.rootReal, next);
     this.config = next;
     if (!next.trusted) {
       this.clearExternalCompileTimer();
@@ -854,6 +873,7 @@ export class ProjectSession {
     if (!absPath.startsWith(this.rootReal + path.sep)) return;
     const rel = toPosix(path.relative(this.rootReal, absPath));
     if (!rel || isForbiddenRelativePath(rel) || isNestedRepositoryPath(this.rootReal, rel)) return;
+    if (this.workspaceAnchor === null && this.isInNestedProject(rel)) return;
     if (isBuildArtifactName(path.posix.basename(rel))) return;
     const isSource = hasAllowedExtension(rel);
     const isAsset = !isSource && hasAllowedAssetExtension(rel);
@@ -897,7 +917,12 @@ export class ProjectSession {
     } catch {
       return;
     }
-    if (this.closed || buf.length > MAX_EDITABLE_BYTES) return;
+    if (
+      this.closed ||
+      buf.length > MAX_EDITABLE_BYTES ||
+      (this.workspaceAnchor === null && this.isInNestedProject(rel))
+    )
+      return;
     const hash = sha256Hex(buf);
     const prev = this.knownHashes.get(rel);
     if (prev === hash) return; // our own save or duplicate event
@@ -948,7 +973,7 @@ export class ProjectSession {
     } catch {
       return;
     }
-    if (this.closed) return;
+    if (this.closed || (this.workspaceAnchor === null && this.isInNestedProject(rel))) return;
     const hash = sha256Hex(buf);
     const prev = this.knownAssetHashes.get(rel);
     if (prev === hash) return;
@@ -1028,6 +1053,12 @@ export class ProjectSession {
       );
     }
     if (!this.mainFile) {
+      if (this.currentRun) {
+        this.queued = this.compile.queued = false;
+        this.queuedReason = null;
+        this.emitState();
+        throw new ProjectError('no_main', 'No compilable main file found.');
+      }
       this.compile.status = 'error';
       this.compile.running = false;
       this.compile.queued = false;
@@ -1097,6 +1128,17 @@ export class ProjectSession {
           buildDir,
           latexmkPath,
           signal: abort.signal,
+          beforeSpawn: async () => {
+            const stored = await this.configStore.load(this.rootReal);
+            if (!this.config.trusted || !stored?.trusted) {
+              this.config = { ...this.config, trusted: false };
+              this.clearExternalCompileTimer();
+              throw new ProjectError('untrusted', 'Compilation is disabled for this project.');
+            }
+            if (this.isInNestedProject(mainFile))
+              throw new ProjectError('not_allowed', 'Main file belongs to another project.');
+            this.verifyRootIdentitySync();
+          },
           onOutput: chunk => {
             if (this.closed) return;
             this.lastLog = (this.lastLog + chunk).slice(-180_000);
@@ -1226,7 +1268,7 @@ export class ProjectSession {
 
   private async requirePdfForSync(): Promise<{ pdfPath: string; synctexPath: string; meta: RevisionMeta }> {
     const success = this.lastSuccess;
-    if (!success)
+    if (!success || this.isInNestedProject(success.mainFile))
       throw new ProjectError('sync_unavailable', 'No successfully compiled PDF is available for navigation.');
     const { pdfPath, synctexPath } = await this.revisions.requireSyncFiles(success.rev);
     return { pdfPath, synctexPath, meta: success };
@@ -1329,7 +1371,7 @@ export class ProjectSession {
 
   getPdfInfo(): PdfInfo | null {
     const success = this.lastSuccess;
-    if (!success) return null;
+    if (!success || this.isInNestedProject(success.mainFile)) return null;
     return {
       rev: success.rev,
       mainFile: success.mainFile,

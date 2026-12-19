@@ -46,11 +46,16 @@ export function buildLatexmkArgs(options: { engine: Engine; mainFile: string; bu
 }
 
 /** Finds an executable on PATH, without invoking a shell. */
-export async function findExecutable(name: string, envPath = process.env.PATH ?? ''): Promise<string | null> {
+export async function findExecutable(
+  name: string,
+  envPath = process.env.PATH ?? '',
+  platform = process.platform
+): Promise<string | null> {
   if (!/^[A-Za-z0-9._+-]+$/.test(name)) return null;
-  const dirs = envPath.split(path.delimiter).filter(Boolean);
+  const dirs = envPath.split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const executable = platform === 'win32' && !name.toLowerCase().endsWith('.exe') ? name + '.exe' : name;
   for (const dir of dirs) {
-    const candidate = path.join(dir, name);
+    const candidate = path.join(dir, executable);
     try {
       const stat = await fs.stat(candidate);
       if (!stat.isFile()) continue;
@@ -70,6 +75,8 @@ export interface CompileRunOptions {
   buildDir: string;
   latexmkPath: string;
   signal?: AbortSignal;
+  /** Recheck project ownership and consent after asynchronous build setup. */
+  beforeSpawn?: () => Promise<void>;
   onOutput?: (chunk: string) => void;
 }
 
@@ -112,6 +119,7 @@ export async function runLatexmkCompile(options: CompileRunOptions): Promise<Com
   let spawnError: string | null = null;
 
   await fs.mkdir(buildDir, { recursive: true });
+  await options.beforeSpawn?.();
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,
