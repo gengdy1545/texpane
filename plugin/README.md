@@ -2,7 +2,7 @@
 
 Edit LaTeX and preview the compiled PDF side by side in Orca. Compile locally or connect a remote project workspace.
 
-![Source and PDF preview](screenshots/editor-light.png)
+![TeXPane showing the showcase example source beside its compiled PDF](screenshots/editor-light.png)
 
 ## Install
 

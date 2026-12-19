@@ -6,5 +6,4 @@ plugin/.orca
 coverage
 package-lock.json
 .venv
-tests/fixtures
 *.md

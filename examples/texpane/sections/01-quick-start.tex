@@ -1,0 +1,29 @@
+\section{Quick start}
+\label{sec:start}
+
+\begin{enumerate}
+  \item Open \texttt{main.tex} in TeXPane. In the sidebar, \textbf{Main file} should show
+        \texttt{main.tex} and \textbf{Engine} should show \textbf{pdfLaTeX}.
+  \item Turn on \textbf{Enable compilation}. Do this only for a project you trust, because
+        TeX can read local files even with shell escape disabled.
+  \item Press \textbf{Compile}. The preview appears next to the source.
+  \item Put the cursor in a paragraph and click \textbf{$\rightarrow$}. The matching box
+        is highlighted in the PDF.
+  \item Double-click PDF text to return to its source line, or click
+        \textbf{$\leftarrow$} to follow your reading position.
+\end{enumerate}
+
+The project stays small. \texttt{main.tex} holds the title and the paragraph above,
+\texttt{sections/} holds the four short files included after it, \texttt{figures/workflow.tex}
+draws Figure~\ref{fig:workflow}, and \texttt{texpane-note.sty} sets the layout. The outline
+follows each \verb|\input|, so its entries open the right file at the heading. Every build
+compiles the whole document. Section~\ref{sec:try} lists a few changes to try next.
+
+\begin{figure}[H]
+  \centering
+  \input{figures/workflow}
+  \caption{The local workflow. Orca saves the source, \texttt{latexmk} builds it locally, and
+    SyncTeX links source lines and PDF boxes in both directions. A failed build keeps the
+    last good PDF and lists diagnostics in the sidebar.}
+  \label{fig:workflow}
+\end{figure}

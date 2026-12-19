@@ -1,0 +1,54 @@
+\newpage
+\section{SyncTeX and project settings}
+\label{sec:sync}
+
+SyncTeX records a pair of maps between source positions and places on the page:
+\begin{equation}
+  \label{eq:synctex-map}
+  \Phi:\ (f,\ell,c)\ \longmapsto\ (p,x,y),
+  \qquad
+  \Psi:\ (p,x,y)\ \longmapsto\ (f,\ell),
+\end{equation}
+where $f$ is a source file, $\ell$ a line, $c$ a column, and $(p,x,y)$ a page point. In
+\eqref{eq:synctex-map}, $\Phi$ drives \textbf{$\rightarrow$} and $\Psi$ is bound to a
+double-click in the PDF. Figures, tables and displays can map several source lines to one
+box, so a reverse jump lands on the nearest recorded line. \textbf{$\leftarrow$} follows
+your last visible PDF click or estimates your reading position.
+
+Table~\ref{tab:settings} lists the project settings. Local projects in Orca store them
+under \texttt{\textasciitilde/.texpane} with logs and built PDFs; remote projects use
+temporary state instead.
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{Project settings in the TeXPane sidebar.}
+  \label{tab:settings}
+  \arrayrulecolor{tpTeal}%
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.1cm}
+                                   >{\raggedright\arraybackslash}p{1.9cm} X@{}}
+    \toprule[0.9pt]
+    {\sffamily\bfseries\color{tpTeal}Setting} &
+    {\sffamily\bfseries\color{tpTeal}Default} &
+    {\sffamily\bfseries\color{tpTeal}Behavior} \\
+    \midrule[0.45pt]
+    \textbf{Enable compilation} & \tpsetting{Off} &
+      Allows TeX to run here. Turning it off clears pending builds. \\
+    \addlinespace[1.6pt]
+    \textbf{Main file} & \tpsetting{Detected} &
+      Choose a detected root or browse the project's \texttt{.tex} files. \\
+    \addlinespace[1.6pt]
+    \textbf{Engine} & \tpsetting{pdfLaTeX} &
+      Builds with pdfLaTeX, XeLaTeX or LuaLaTeX. \\
+    \addlinespace[1.6pt]
+    \textbf{When to compile} & \tpsetting{On save} &
+      \emph{Auto} waits for disk changes to settle. \emph{Manual} builds on request. \\
+    \bottomrule[0.9pt]
+  \end{tabularx}
+\end{table}
+
+Each build runs \texttt{latexmk} with SyncTeX on, shell escape off and startup files
+ignored. A failed build keeps the previous PDF and its SyncTeX data. Click a
+\textbf{Diagnostics} entry to jump to the source line. \textbf{Stop compilation} ends an
+active build. \textbf{Word count} reports English words and Chinese characters
+separately, without compiling.

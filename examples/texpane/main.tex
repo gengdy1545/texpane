@@ -1,0 +1,31 @@
+% TeXPane showcase note: Writing LaTeX in Orca (English, pdfLaTeX).
+% Build: latexmk -pdf main.tex
+% Needs only TeX Live: collections latex, latexrecommended,
+% latexextra, fontsrecommended (TeX Gyre Pagella and Heros,
+% Latin Modern Mono).
+\documentclass[10pt,a4paper]{article}
+
+\usepackage{texpane-note}
+
+\title{TeXPane}
+\subtitle{Writing \texorpdfstring{\LaTeX}{LaTeX} in Orca}
+\author{TeXPane Project}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+% Edit this paragraph and save: the preview follows it.
+\begin{tplead}
+TeXPane shows \LaTeX{} source and the compiled PDF side by side in
+Orca. It finds the main file, builds locally with \texttt{latexmk},
+and uses SyncTeX to keep the page and the source in step.
+\end{tplead}
+
+\input{sections/01-quick-start}
+\input{sections/02-sync}
+\input{sections/03-remote}
+\input{sections/04-try}
+
+\end{document}

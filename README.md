@@ -8,7 +8,9 @@ Write LaTeX with a live PDF beside your source. Compile locally or on a remote p
 
 Start with [Orca Desktop](docs/getting-started.md#orca-desktop) or the [browser workspace](docs/browser-workspace.md#install-the-server).
 
-![TeXPane showing a LaTeX article and its compiled PDF side by side](plugin/screenshots/cover.png)
+![TeXPane showing the showcase example note beside its LaTeX source](plugin/screenshots/cover.png)
+
+Try the [showcase example](examples/texpane), an English two-page multi-file document built with pdfLaTeX.
 
 TeXPane finds your main document, builds on save and keeps the last good PDF if a build fails. The outline, diagnostics and separate counts for English words and Chinese characters are available in each host.
 

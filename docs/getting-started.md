@@ -1,8 +1,8 @@
 # Getting started
 
-TeXPane 0.2.0 runs as an Orca plugin and a standalone browser workspace. Choose where you edit. Each route below installs TeXPane and builds a sample LaTeX document.
+TeXPane 0.2.0 runs as an Orca plugin and a standalone browser workspace. Choose where you edit. Each route below installs TeXPane and builds the [showcase example](../examples/texpane), an English two-page multi-file document built with pdfLaTeX.
 
-All hosts compile with `latexmk` and need SyncTeX and at least one of `pdflatex`, `xelatex` or `lualatex` on the machine that runs TeX. For a local project that is your computer. For an Orca remote project or a remote browser workspace, it is the project host. The first-build example uses pdfLaTeX and needs TikZ, amsmath and booktabs. Include any fonts, classes and bibliography tools your project uses.
+All hosts compile with `latexmk` and need SyncTeX and at least one of `pdflatex`, `xelatex` or `lualatex` on the machine that runs TeX. For a local project that is your computer. For an Orca remote project or a remote browser workspace, it is the project host. The showcase builds with pdfLaTeX and needs the TeX Live collections `latex`, `latexrecommended`, `latexextra` and `fontsrecommended` (TeX Gyre Pagella, TeX Gyre Heros and Latin Modern Mono). Include any fonts, classes and bibliography tools your project uses.
 
 ## Orca Desktop
 
@@ -25,12 +25,12 @@ Review the [worker permissions](../SECURITY.md) before approving. Enable compila
 
 ### First document
 
-1. Open a local project. For a first build, copy the [oscillator example](../tests/fixtures/oscillator-en) to a temporary folder. Include its `sections` directory.
-2. Open `waves.tex` with TeXPane. If the workspace contains several projects, choose one under **Project**; see [Choose a project](user-guide.md#choose-a-project). Confirm the main file and choose **pdfLaTeX** as the engine. The example requires TikZ, amsmath and booktabs.
+1. Open a local project. For a first build, copy the [showcase example](../examples/texpane) to a temporary folder and include its `sections` and `figures` directories.
+2. Open `main.tex` with TeXPane. If the workspace contains several projects, choose one under **Project**; see [Choose a project](user-guide.md#choose-a-project). Confirm the main file and choose **pdfLaTeX** as the engine.
 3. Turn on **Enable compilation** for this trusted example. Save and click **Compile** above the preview.
 4. Place the cursor in a paragraph and click **→**. Double-click the corresponding PDF text to return.
 
-For a Simplified Chinese example, try the [oscillator example](../tests/fixtures/oscillator) with **XeLaTeX** and Fandol. The interface is available in English and Simplified Chinese.
+For a Simplified Chinese document, choose **XeLaTeX** and install the `langchinese` TeX Live collection (`ctex` and the Fandol fonts). The interface is available in English and Simplified Chinese.
 
 ### Remote project
 
@@ -59,7 +59,7 @@ TeXPane follows Orca's UI language. It supports English and Simplified Chinese a
 | A remote connection fails | See [managed SSH recovery](remote-development.md#recover-from-connection-problems) for Orca or [browser workspace troubleshooting](browser-workspace.md#troubleshooting) for the standalone server. |
 | The PDF looks outdated | Save, check the selected engine and main file, then open Diagnostics. Refresh reloads the existing PDF. |
 | The arrows do nothing | Build again to create matching SyncTeX data. Identical source files can prevent unique document identification. |
-| A character is missing | Check that the selected engine supports the document fonts. Try the [Chinese example](../tests/fixtures/oscillator) with XeLaTeX and Fandol. |
+| A character is missing | Check that the selected engine supports the document fonts. For Chinese text, choose XeLaTeX and install `ctex` and the Fandol fonts. |
 
 ## Build from source
 

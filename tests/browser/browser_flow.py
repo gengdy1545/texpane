@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end browser test for TeXPane using Playwright and the real local server.
 
-Tests use an isolated copy of the bundled synthetic fixture.
+Tests use an isolated copy of the bundled English showcase example.
 """
 import json
 import os
@@ -17,32 +17,11 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
-SYNTHETIC_FIXTURE = REPO / "tests" / "fixtures" / "synthetic-paper"
-TEST_SECTION = """\\section{Introduction}
-\\label{sec:intro}
-This is a temporary TeXPane integration test paragraph citing prior work~\\cite{AliORC}.
-
-\\subsection{Motivation and Goals}
-\\label{sec:motivation}
-Motivation text used for reverse SyncTeX lookup.
-
-\\begin{table*}[t]
-\\centering
-\\caption{A temporary two-column test table}\\label{tab:test}
-\\begin{tabular}{ll}\\hline
-Column A & Column B \\\\ \\hline
-one & two \\\\ \\hline
-\\end{tabular}
-\\end{table*}
-"""
-
-ALT_MAIN = """\\documentclass{article}
-\\title{Alternate Main}
-\\begin{document}
-\\section{Alt Section}
-Alternate text.
-\\end{document}
-"""
+SHOWCASE = REPO / "examples" / "texpane"
+ALT_MAIN_HELPER = REPO / "tests" / "helpers" / "alt-main.json"
+TARGET_SECTION = "sections/02-sync.tex"
+TARGET_NAME = "02-sync.tex"
+TARGET_HEADING = "\\section{SyncTeX and project settings}"
 
 # Injected before the app runs: lets tests hold a fetch promise after the server has
 # responded, then release it after the user makes a newer edit in the editor.
@@ -100,9 +79,9 @@ def find_chromium_override():
 
 def setup_project(work: Path) -> Path:
     project = work / "paper"
-    shutil.copytree(SYNTHETIC_FIXTURE, project)
-    (project / "sections" / "1-introduction.tex").write_text(TEST_SECTION, encoding="utf-8")
-    (project / "alt-main.tex").write_text(ALT_MAIN, encoding="utf-8")
+    shutil.copytree(SHOWCASE, project)
+    alt_main = json.loads(ALT_MAIN_HELPER.read_text(encoding="utf-8"))["source"]
+    (project / "alt-main.tex").write_text(alt_main, encoding="utf-8")
     return project
 
 
@@ -125,6 +104,7 @@ def main() -> int:
     shots = work / "shots"
     shots.mkdir(parents=True, exist_ok=True)
     project = setup_project(work)
+    target_source = (project / TARGET_SECTION).read_text(encoding="utf-8")
     state_dir = work / "state"
     env = os.environ.copy()
     node = shutil.which("node")
@@ -391,8 +371,9 @@ def main() -> int:
             first_rev = state["pdf"]["rev"]
             wait_pdf_rendered()
             assert page.locator(".pdf-page canvas").count() >= 1
-            page_text = page.locator("#pageIndicator").inner_text()
-            assert "/" in page_text and not page_text.startswith("- /"), page_text
+            page_text = page.locator("#pageIndicator").inner_text().strip()
+            current_page, total_pages = (part.strip() for part in page_text.split("/"))
+            assert current_page == "1" and total_pages == "2", page_text
             nonwhite = page.evaluate(
                 """() => { const c = document.querySelector('.pdf-page canvas'); const ctx = c.getContext('2d'); const d = ctx.getImageData(0, 0, Math.min(c.width, 300), Math.min(c.height, 300)).data; for (let i=0;i<d.length;i+=4) { if (d[i] < 240 || d[i+1] < 240 || d[i+2] < 240) return true; } return false; }"""
             )
@@ -422,41 +403,44 @@ def main() -> int:
             page.click("#tabOutlineBtn")
             page.wait_for_selector(".outline-item", timeout=10000)
             outline_titles = page.locator(".outline-item").all_inner_texts()
-            assert any("Introduction" in t for t in outline_titles), outline_titles
-            assert any("Motivation and Goals" in t for t in outline_titles), outline_titles
-            page.locator(".outline-item", has_text="Motivation and Goals").first.click()
-            wait_current_file("sections/1-introduction.tex", timeout=10000)
-            sub_line = next(i + 1 for i, l in enumerate(TEST_SECTION.splitlines()) if l.startswith("\\subsection{Motivation and Goals}"))
+            for expected in ["Quick start", "SyncTeX and project settings", "Remote projects", "Try it"]:
+                assert any(expected in t for t in outline_titles), outline_titles
+            page.locator(".outline-item", has_text="SyncTeX and project settings").first.click()
+            wait_current_file(TARGET_SECTION, timeout=10000)
+            target_line = next(
+                i + 1 for i, l in enumerate(target_source.splitlines()) if l.startswith(TARGET_HEADING)
+            )
             page.wait_for_function("() => !!document.querySelector('.cm-activeLine')", timeout=5000)
             al = active_line()
-            assert abs(al["num"] - sub_line) <= 1, (al, sub_line)
-            assert "Motivation and Goals" in al["text"], al
-            intro_doc = editor_text()
-            assert "\\section{Introduction}" in intro_doc and "\\documentclass" not in intro_doc
+            assert abs(al["num"] - target_line) <= 1, (al, target_line)
+            assert "SyncTeX and project settings" in al["text"], al
+            section_doc = editor_text()
+            assert TARGET_HEADING in section_doc and "\\documentclass" not in section_doc
             for _ in range(4):
                 page.click(".cm-content")
                 page.keyboard.press("ControlOrMeta+z")
                 page.wait_for_timeout(100)
             after_undo_doc = editor_text()
-            assert after_undo_doc == intro_doc, "Undo after switching files restored another file's contents"
+            assert after_undo_doc == section_doc, "Undo after switching files restored another file's contents"
             assert "\\documentclass" not in after_undo_doc
             page.click("#tabFilesBtn")
             page.click('.tree-row[title="main.tex"]')
             wait_current_file("main.tex", timeout=10000)
-            page.click('.tree-row[title="sections/1-introduction.tex"]')
-            wait_current_file("sections/1-introduction.tex", timeout=10000)
+            page.click(f'.tree-row[title="{TARGET_SECTION}"]')
+            wait_current_file(TARGET_SECTION, timeout=10000)
 
             # ---- save/recompile in on-save mode ----
             select_control("#modeSelect", "on-save")
             wait_state(lambda s: s["config"]["compileMode"] == "on-save", timeout=20)
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("\n% on-save marker\n")
+            # Insert each save marker in one edit so a delayed keystroke cannot split the marker.
+            page.keyboard.insert_text("\n% on-save marker\n")
             wait_dirty(True)
             prev_rev = get_state()["pdf"]["rev"]
             page.click("#saveBtn")
             state = wait_compile_success(previous_rev=prev_rev, main_file="main.tex", engine="pdflatex")
-            assert "on-save marker" in (project / "sections" / "1-introduction.tex").read_text(encoding="utf-8")
+            assert "on-save marker" in (project / TARGET_SECTION).read_text(encoding="utf-8")
 
             # The web workspace owns its idle save. No explicit save or compile here.
             select_control("#modeSelect", "auto")
@@ -464,9 +448,9 @@ def main() -> int:
             prev_rev = get_state()["pdf"]["rev"]
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("\n% idle save marker\n")
+            page.keyboard.insert_text("\n% idle save marker\n")
             wait_dirty(True)
-            wait_file_contains(project / "sections" / "1-introduction.tex", "idle save marker")
+            wait_file_contains(project / TARGET_SECTION, "idle save marker")
             state = wait_compile_success(previous_rev=prev_rev, main_file="main.tex", engine="pdflatex")
             wait_dirty(False)
             select_control("#modeSelect", "manual")
@@ -476,14 +460,14 @@ def main() -> int:
             # ---- delayed save response must keep newer edits and dirty state ----
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("\n% delayed-save-old\n")
+            page.keyboard.insert_text("\n% delayed-save-old\n")
             wait_dirty(True)
             arm_gate("PUT", "/api/file")
             page.click("#saveBtn")
             wait_gate_hit()
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% delayed-save-new\n")
+            page.keyboard.insert_text("% delayed-save-new\n")
             page.wait_for_timeout(150)
             release_gate()
             page.wait_for_timeout(500)
@@ -493,7 +477,7 @@ def main() -> int:
             assert page.locator("#saveState").inner_text().strip() == "Unsaved", page.locator("#saveState").inner_text()
             assert not conflict_visible(), "own save echo must not open a conflict banner"
             page.click("#saveBtn")
-            wait_file_contains(project / "sections" / "1-introduction.tex", "delayed-save-new")
+            wait_file_contains(project / TARGET_SECTION, "delayed-save-new")
             page.wait_for_function(
                 "() => document.querySelector('#saveState').textContent === 'Saved' && document.querySelector('#dirtyDot').classList.contains('hidden')",
                 timeout=10000,
@@ -502,7 +486,7 @@ def main() -> int:
             # ---- delayed save during manual compile must flush latest edits before compiling ----
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% compile-race-old\n")
+            page.keyboard.insert_text("% compile-race-old\n")
             wait_dirty(True)
             prev_rev = get_state()["pdf"]["rev"]
             arm_gate("PUT", "/api/file")
@@ -510,11 +494,11 @@ def main() -> int:
             wait_gate_hit()
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% compile-race-late\n")
+            page.keyboard.insert_text("% compile-race-late\n")
             page.wait_for_timeout(150)
             release_gate()
             state = wait_compile_success(previous_rev=prev_rev, main_file="main.tex", engine="pdflatex")
-            assert "compile-race-late" in (project / "sections" / "1-introduction.tex").read_text(encoding="utf-8")
+            assert "compile-race-late" in (project / TARGET_SECTION).read_text(encoding="utf-8")
             assert "compile-race-late" in editor_text()
             assert not is_dirty()
 
@@ -522,28 +506,28 @@ def main() -> int:
             arm_gate("GET", "main.tex")
             page.click('.tree-row[title="main.tex"]')
             wait_gate_hit()
-            assert current_file() == "sections/1-introduction.tex"
+            assert current_file() == TARGET_SECTION
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% delayed-open-edit\n")
+            page.keyboard.insert_text("% delayed-open-edit\n")
             release_gate()
             wait_current_file("main.tex", timeout=15000)
-            wait_file_contains(project / "sections" / "1-introduction.tex", "delayed-open-edit")
-            page.click('.tree-row[title="sections/1-introduction.tex"]')
-            wait_current_file("sections/1-introduction.tex", timeout=15000)
+            wait_file_contains(project / TARGET_SECTION, "delayed-open-edit")
+            page.click(f'.tree-row[title="{TARGET_SECTION}"]')
+            wait_current_file(TARGET_SECTION, timeout=15000)
             assert "delayed-open-edit" in editor_text()
             assert not is_dirty(), "edits saved across a delayed open should be clean after switching back"
 
             # ---- real mouse forward SyncTeX, then reverse via PDF double-click ----
             page.click("#tabOutlineBtn")
-            page.locator(".outline-item", has_text="Motivation and Goals").first.click()
-            wait_current_file("sections/1-introduction.tex", timeout=10000)
+            page.locator(".outline-item", has_text="SyncTeX and project settings").first.click()
+            wait_current_file(TARGET_SECTION, timeout=10000)
             page.wait_for_timeout(250)
             # Place the cursor with a real mouse click on the source line.
-            page.locator(".cm-line", has_text="Motivation and Goals").first.click()
+            page.locator(".cm-line", has_text="SyncTeX and project settings").first.click()
             page.wait_for_timeout(200)
             al = active_line()
-            assert abs(al["num"] - sub_line) <= 2 and "Motivation and Goals" in al["text"], (al, sub_line)
+            assert abs(al["num"] - target_line) <= 2 and "SyncTeX and project settings" in al["text"], (al, target_line)
             page.click("#forwardSyncBtn")
             page.wait_for_selector(".pdf-sync-target", timeout=12000)
             page.wait_for_timeout(1100)  # allow smooth scroll to settle
@@ -561,11 +545,11 @@ def main() -> int:
             page.click('.tree-row[title="main.tex"]')
             wait_current_file("main.tex", timeout=10000)
             page.mouse.dblclick(marker_x, marker_y)
-            wait_current_file("sections/1-introduction.tex", timeout=12000)
+            wait_current_file(TARGET_SECTION, timeout=12000)
             page.wait_for_timeout(300)
             al = active_line()
-            assert abs(al["num"] - sub_line) <= 3, (al, sub_line)
-            assert "Motivation" in al["text"], al
+            assert abs(al["num"] - target_line) <= 3, (al, target_line)
+            assert "SyncTeX" in al["text"], al
             shot("04-reverse-sync.png")
 
             # ---- zoom and refresh preserve reading position/zoom ----
@@ -617,7 +601,7 @@ def main() -> int:
             good_rev = get_state()["pdf"]["rev"]
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowUp" if sys.platform == "darwin" else "Control+Home")
-            page.keyboard.type("\\undefinedcommandxyz")
+            page.keyboard.insert_text("\\undefinedcommandxyz")
             page.keyboard.press("Enter")
             wait_dirty(True)
             page.click("#compileBtn")
@@ -631,14 +615,14 @@ def main() -> int:
             assert "hidden" not in (page.get_attribute("#pdfStaleBadge", "class") or "")
             assert "Last successful PDF" in page.locator("#pdfStaleBadge").inner_text()
             page.locator(".diag-item.error").first.click()
-            wait_current_file("sections/1-introduction.tex", timeout=10000)
+            wait_current_file(TARGET_SECTION, timeout=10000)
             page.wait_for_timeout(250)
             al = active_line()
             assert "undefinedcommandxyz" in al["text"], al
             shot("07-error-diagnostics.png")
 
             # Restore the source externally; the clean editor auto-syncs over SSE, then recompile.
-            (project / "sections" / "1-introduction.tex").write_text(TEST_SECTION, encoding="utf-8")
+            (project / TARGET_SECTION).write_text(target_source, encoding="utf-8")
             page.wait_for_function(
                 "() => !document.querySelector('.cm-content').innerText.includes('undefinedcommandxyz')",
                 timeout=15000,
@@ -652,19 +636,19 @@ def main() -> int:
             # ---- delayed conflict reload must not discard edits typed while loading disk version ----
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("\n% local conflict base\n")
+            page.keyboard.insert_text("\n% local conflict base\n")
             wait_dirty(True)
-            external_disk = TEST_SECTION + "% external disk change\n"
-            (project / "sections" / "1-introduction.tex").write_text(external_disk, encoding="utf-8")
+            external_disk = target_source + "% external disk change\n"
+            (project / TARGET_SECTION).write_text(external_disk, encoding="utf-8")
             wait_conflict(True)
             assert "conflict" in page.locator("#conflictText").inner_text() or "changed" in page.locator("#conflictText").inner_text()
             shot("09-conflict-banner.png")
-            arm_gate("GET", "1-introduction.tex")
+            arm_gate("GET", TARGET_NAME)
             page.click("#conflictReloadBtn")
             wait_gate_hit()
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% reload-race-late\n")
+            page.keyboard.insert_text("% reload-race-late\n")
             page.wait_for_timeout(150)
             release_gate()
             page.wait_for_timeout(500)
@@ -689,17 +673,17 @@ def main() -> int:
             # ---- delayed conflict overwrite must keep newer edits and allow saving them ----
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("\n% overwrite-local\n")
+            page.keyboard.insert_text("\n% overwrite-local\n")
             wait_dirty(True)
-            external_overwrite = TEST_SECTION + "% overwrite external\n"
-            (project / "sections" / "1-introduction.tex").write_text(external_overwrite, encoding="utf-8")
+            external_overwrite = target_source + "% overwrite external\n"
+            (project / TARGET_SECTION).write_text(external_overwrite, encoding="utf-8")
             wait_conflict(True)
             arm_gate("PUT", "/api/file")
             page.click("#conflictOverwriteBtn")
             wait_gate_hit()
             page.click(".cm-content")
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
-            page.keyboard.type("% overwrite-race-late\n")
+            page.keyboard.insert_text("% overwrite-race-late\n")
             page.wait_for_timeout(150)
             release_gate()
             page.wait_for_timeout(500)
@@ -708,9 +692,9 @@ def main() -> int:
             assert "overwrite-local" in doc_after_overwrite and "overwrite-race-late" in doc_after_overwrite
             assert is_dirty(), "newer edits typed during overwrite must stay dirty"
             assert page.locator("#saveState").inner_text().strip() == "Unsaved", page.locator("#saveState").inner_text()
-            assert "overwrite-race-late" not in (project / "sections" / "1-introduction.tex").read_text(encoding="utf-8")
+            assert "overwrite-race-late" not in (project / TARGET_SECTION).read_text(encoding="utf-8")
             page.click("#saveBtn")
-            wait_file_contains(project / "sections" / "1-introduction.tex", "overwrite-race-late")
+            wait_file_contains(project / TARGET_SECTION, "overwrite-race-late")
             page.wait_for_function(
                 "() => document.querySelector('#saveState').textContent === 'Saved' && document.querySelector('#dirtyDot').classList.contains('hidden')",
                 timeout=10000,

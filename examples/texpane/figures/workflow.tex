@@ -1,0 +1,43 @@
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % ------------------------------------------------------------ main pipeline
+  \node[tpnode] (src) at (2.2,0) {%
+    {\tpBK{01\quad SOURCE}}\\[2pt]
+    {\tpBT{Files on disk}}\\[2.5pt]
+    {\tpBS{main.tex + sections/}}%
+  };
+  \node[tpnodefocus] (bld) at (7.50,0) {%
+    {\tpBKL{02\quad BUILD}}\\[2pt]
+    {\tpBTL{latexmk}}\\[2.5pt]
+    {\tpBSL{SyncTeX on, shell escape off}}%
+  };
+  \node[tpnode] (prv) at (12.8,0) {%
+    {\tpBK{03\quad PREVIEW}}\\[2pt]
+    {\tpBT{PDF beside source}}\\[2.5pt]
+    {\tpBS{outline, diagnostics}}%
+  };
+
+  % ------------------------------------------------------------ save and build
+  \draw[tparrow] (src.east) -- node[tplabel, above=2pt] {save} (bld.west);
+  \draw[tparrow] (bld.east) -- node[tplabel, above=2pt] {build} (prv.west);
+
+  % ------------------------------------------------------------ SyncTeX loop
+  \draw[tparrowfocus]
+    (src.north) .. controls (2.2,2.7) and (12.8,2.7) .. (prv.north);
+  \node[tplabel, text=tpTeal, above=2.5pt] at (7.50,2.03)
+    {$\rightarrow$ cursor line $\mapsto$ highlighted PDF box};
+
+  \draw[tparrow]
+    (prv.north) .. controls (12.8,1.42) and (2.2,1.42) .. (src.north);
+  \node[tplabel, above=2.5pt] at (7.50,1.07)
+    {double-click PDF text $\mapsto$ source line};
+  \node[tplabel] at (7.50,0.48)
+    {$\leftarrow$ follows your reading position};
+
+  % ------------------------------------------------------------ failure branch
+  \draw[draw=tpTealMid, line width=0.7pt, dash pattern=on 3pt off 2.4pt]
+    (bld.south) -- (7.50,-2.4);
+  \draw[tpdashboth]
+    (src.south) -- (2.2,-2.4) -- (12.8,-2.4) -- (prv.south);
+  \node[tplabel, below=3.5pt] at (7.50,-2.4)
+    {build fails: diagnostics open the source line, last good PDF stays};
+\end{tikzpicture}
