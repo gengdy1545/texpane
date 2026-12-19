@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { findExecutable } from './compile.js';
-import { normalizeRelativePath, sha256Hex } from './paths.js';
+import { resolveTexInclude } from './tex-include.js';
+import { sha256Hex } from './paths.js';
 import type { ProjectSession } from './project-session.js';
 import type { ProjectState } from './types.js';
 import { parseWordEvents } from './word-parser.js';
@@ -13,24 +14,11 @@ const MAX_FILES = 256;
 const MAX_BYTES = 12 * 1024 * 1024;
 const MAX_SECTIONS = 180;
 
-function resolveInclude(file: string, raw: string, allowed: Set<string>): string | null {
-  try {
-    const name = normalizeRelativePath(raw.trim());
-    const tex = name.toLowerCase().endsWith('.tex') ? name : name + '.tex';
-    // A project may use paths relative to the main directory or to the including file.
-    if (allowed.has(tex)) return tex;
-    const nested = path.posix.join(path.posix.dirname(file), tex);
-    return allowed.has(nested) ? nested : null;
-  } catch {
-    return null;
-  }
-}
-
 // This is an optional, independent TeXcount reference value. Feed only the files
 // already accepted by the session, on stdin. Never give TeXcount file traversal,
 // directive handling or a project working directory.
 async function texcountReference(text: string): Promise<number | undefined> {
-  const executable = await findExecutable(process.platform === 'win32' ? 'texcount.exe' : 'texcount');
+  const executable = await findExecutable('texcount');
   if (!executable || !path.isAbsolute(executable)) return;
   const source = text.replace(/%[ \t]*TC[ \t]*:[^\r\n]*/gi, '%');
   return new Promise(resolve => {
@@ -147,7 +135,7 @@ export class ProjectWordCounter {
           if (state.trusted) reference.push(source.content.slice(offset, event.start));
           offset = event.end;
           if (file) continue;
-          const child = resolveInclude(rel, event.path, allowed);
+          const child = resolveTexInclude(rel, event.path, candidate => allowed.has(candidate));
           if (!child) {
             notices.add('Skipped unreadable includes.');
             continue;

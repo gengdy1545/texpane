@@ -31,6 +31,17 @@ afterEach(async () => {
 });
 
 describe('saved-source word counts', () => {
+  it('uses the build root before the including directory for outline and counts', async () => {
+    await writeText(root, 'sections/a.tex', '\\input{item}');
+    await writeText(root, 'sections/item.tex', '\\section{Nested}\nWrong chapter.');
+    await writeText(root, 'item.tex', '\\section{Root}\nCorrect.');
+    await open('\\input{sections/a}');
+    expect(session.getState().outline.map(s => s.file)).toEqual(['item.tex']);
+    const report = await counter.count();
+    expect(report.sections.map(s => s.file)).toEqual(['item.tex']);
+    expect(report.stats.words.body.en).toBe(1);
+  });
+
   it('follows includes in order, assigns sections to their source lines and tracks changed content', async () => {
     await writeText(root, 'sections/a.tex', '\\section{First}\nOne two 中文.\n\\input{nested}');
     await writeText(root, 'sections/nested.tex', 'Three.');

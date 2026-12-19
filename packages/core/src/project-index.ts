@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { resolveTexInclude } from './tex-include.js';
 import {
   extractDocumentTitle,
   extractOutlineEvents,
@@ -219,26 +220,7 @@ export function buildOutlineFromIndex(index: ProjectIndex, mainFile: string | nu
   const resolveInclude = (currentFile: string, rawTarget: string): string | null => {
     const key = `${currentFile}\u0000${rawTarget}`;
     if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
-    const raw = rawTarget.trim();
-    let result: string | null = null;
-    if (raw && raw.length <= 512) {
-      const dir = path.posix.dirname(currentFile);
-      const baseDir = dir === '.' ? '' : dir;
-      const tries = [raw, `${raw}.tex`];
-      for (const attempt of tries) {
-        try {
-          const joined = baseDir ? `${baseDir}/${attempt}` : attempt;
-          const rel = normalizeRelativePath(joined);
-          if (!rel.toLowerCase().endsWith('.tex')) continue;
-          if (index.get(rel)) {
-            result = rel;
-            break;
-          }
-        } catch {
-          continue;
-        }
-      }
-    }
+    const result = resolveTexInclude(currentFile, rawTarget, candidate => Boolean(index.get(candidate)));
     resolvedCache.set(key, result);
     return result;
   };
