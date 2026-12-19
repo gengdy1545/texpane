@@ -20,6 +20,7 @@
   footskip=1.05cm
 ]{geometry}
 \RequirePackage[table]{xcolor}
+\RequirePackage{iftex}
 \RequirePackage{microtype}
 \RequirePackage{amsmath}
 \RequirePackage{booktabs}
@@ -59,9 +60,11 @@
   \setlength{\belowdisplayshortskip}{4pt plus 1pt}%
 }
 
+% TeX Live 2023's microtype does not support letterspacing with XeTeX.
+\newcommand{\tptracking}[2]{\ifXeTeX#2\else\textls[#1]{#2}\fi}
 \newcommand{\tpkicker}[1]{%
   {\sffamily\bfseries\fontsize{7.8}{9.4}\selectfont\color{tpTeal}%
-   \textls[140]{\MakeUppercase{#1}}}%
+   \tptracking{140}{\MakeUppercase{#1}}}%
 }
 \newcommand{\tpheadfont}{%
   \sffamily\fontsize{7.6}{9}\selectfont\color{tpMuted}%
@@ -109,7 +112,7 @@
     {\color{tpTealLine}\hrule height 0.5pt}\par
     \vspace{0.75em}%
     {\sffamily\bfseries\fontsize{40}{44}\selectfont
-     \textls[-15]{\tptitle}\par}
+     \tptracking{-15}{\tptitle}\par}
     \vspace{0.4em}%
     {\sffamily\bfseries\fontsize{15.5}{19}\selectfont\color{tpTeal}%
      \tpsubtitle\par}
