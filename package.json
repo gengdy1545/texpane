@@ -1,0 +1,65 @@
+{
+  "name": "texpane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local LaTeX editing, compilation and PDF preview for Orca and the browser.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run packages/core/test packages/editor/test tests/plugin packages/server/test/server.test.ts",
+    "dev:web": "node scripts/watch-web.mjs",
+    "start": "node dist/server/texpane-server.mjs",
+    "plugin:package": "node scripts/package-plugin.mjs",
+    "plugin:stage": "node scripts/stage-plugin.mjs",
+    "plugin:validate": "node scripts/validate-plugin.mjs",
+    "verify": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm test && npm run plugin:package && npm run plugin:validate",
+    "dev": "npm run dev:web",
+    "lint": "eslint . --max-warnings 0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check:unused": "knip --include files,dependencies,unlisted,unresolved",
+    "test:integration": "TEXPANE_REQUIRE_TEX=1 vitest run packages/server/test/tex-integration.test.ts",
+    "test:e2e": "node scripts/test-browser.mjs",
+    "bench": "npm run plugin:package && node benchmarks/project.mjs",
+    "bench:pdf": "python3 benchmarks/pdf.py",
+    "test:coverage": "vitest run --coverage",
+    "test:orca": "node scripts/validate-plugin.mjs --full",
+    "release:check": "TEXPANE_REQUIRE_TEX=1 TEXPANE_PLUGIN_CHECK=1 npm run verify && node scripts/stage-plugin.mjs --built && node scripts/validate-plugin.mjs --staged && node benchmarks/project.mjs --check && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "6.8.1",
+    "@codemirror/language": "6.11.3",
+    "@codemirror/legacy-modes": "6.5.1",
+    "@codemirror/search": "6.5.11",
+    "@codemirror/state": "6.5.2",
+    "@codemirror/view": "6.38.6",
+    "@eslint/js": "10.0.1",
+    "@lezer/highlight": "1.2.5",
+    "@types/node": "24.19.5",
+    "@vitest/coverage-v8": "4.1.12",
+    "chokidar": "4.0.3",
+    "esbuild": "0.25.10",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "knip": "6.56.2",
+    "pdfjs-dist": "4.10.38",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "7.3.8",
+    "vitest": "4.1.12"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gengdy1545/texpane.git"
+  }
+}

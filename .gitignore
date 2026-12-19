@@ -1,0 +1,15 @@
+node_modules/
+dist/
+plugin/dist/
+plugin/.orca/
+*.log
+.DS_Store
+__pycache__/
+.pytest_cache/
+.local/
+coverage/
+playwright-report/
+.venv/
+*.tsbuildinfo
+.env
+.env.*

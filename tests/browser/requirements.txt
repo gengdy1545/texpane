@@ -1,0 +1,2 @@
+# Chromium is installed separately by Playwright. CI uses Poppler for PDF geometry.
+playwright==1.66.0

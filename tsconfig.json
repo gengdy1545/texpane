@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@texpane/core": ["packages/core/src/index.ts"],
+      "@texpane/core/*": ["packages/core/src/*"],
+      "@texpane/editor": ["packages/editor/src/index.ts"]
+    },
+    "jsx": "react-jsx",
+    "jsxImportSource": "orca"
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/src/**/*.tsx",
+    "packages/*/test/**/*.ts",
+    "plugin/src/**/*.ts",
+    "plugin/src/**/*.tsx",
+    "tests/plugin/**/*.ts",
+    "tests/helpers/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "plugin/dist"]
+}

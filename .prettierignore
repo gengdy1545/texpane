@@ -1,0 +1,10 @@
+node_modules
+dist
+plugin/dist
+plugin/.orca
+.local
+coverage
+package-lock.json
+.venv
+tests/fixtures
+*.md

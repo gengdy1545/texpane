@@ -1,0 +1,28 @@
+{
+  "workspaces": {
+    ".": {
+      "entry": [
+        "benchmarks/*.mjs",
+        "scripts/*.mjs",
+        "tests/browser/*.{js,mjs}",
+        "tests/plugin/*.test.ts",
+        "plugin/host.test.mjs",
+        "plugin/src/panel.tsx",
+        "plugin/src/editor/main.ts"
+      ],
+      "project": [
+        "benchmarks/*.mjs",
+        "scripts/*.mjs",
+        "tests/**/*.{js,mjs,ts}",
+        "plugin/**/*.{ts,tsx,mjs}",
+        "!plugin/dist/**",
+        "!plugin/.orca/**"
+      ]
+    },
+    "packages/*": {
+      "entry": ["src/{index,main,cli}.ts", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    }
+  },
+  "ignoreDependencies": ["orca"]
+}

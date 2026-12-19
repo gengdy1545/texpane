@@ -1,0 +1,12 @@
+\begin{tikzpicture}[x=1.54cm,y=1.7cm]
+\draw[gray!20,step=1] (0,-1) grid (8,1);
+\draw[->] (0,-1.15) -- (0,1.25) node[left] {$x/A$};
+\draw[->] (0,0) -- (8.4,0) node[right] {$t$};
+\foreach \t in {0,2,4,6,8}
+  \node[below,gray] at (\t,-1.05) {\t};
+\draw[wave,very thick,domain=0:8,samples=180] plot (\x,{cos(180*\x)});
+\draw[damp,very thick,domain=0:8,samples=180] plot (\x,{exp(-.25*\x)*cos(180*\x)});
+\draw[damp,dashed,domain=0:8] plot (\x,{exp(-.25*\x)});
+\node[wave] at (2.7,1.38) {Undamped};
+\node[damp] at (5.3,1.38) {Damped};
+\end{tikzpicture}

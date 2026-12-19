@@ -1,0 +1,569 @@
+import {
+  atom,
+  Callout,
+  Checkbox,
+  Collapsible,
+  env,
+  Grid,
+  IconButton,
+  List,
+  ListItem,
+  plugin,
+  read,
+  Row,
+  Select,
+  set,
+  Spinner,
+  Stack,
+  Text,
+  type PanelContext
+} from 'orca';
+import type { WordCategory, WordReport, WordScope, WordStats } from '../../packages/core/src/word-count-types.js';
+import { panelMessages, type PanelMessages } from './panel-messages.js';
+
+const CATEGORIES: readonly WordCategory[] = [
+  'body',
+  'abstract',
+  'title',
+  'headings',
+  'captions',
+  'tables',
+  'footnotes',
+  'appendix',
+  'citations',
+  'references',
+  'math'
+];
+
+/** Categories stored in the `en` slot but counted as units, never as English words. */
+const UNIT_CATEGORIES: ReadonlySet<WordCategory> = new Set(['citations', 'math']);
+
+export interface WordPrefs {
+  scope: WordScope;
+  categories: Record<WordCategory, boolean>;
+  showBreakdown: boolean;
+  showSections: boolean;
+}
+
+export function defaultPrefs(): WordPrefs {
+  return {
+    scope: 'project',
+    categories: Object.fromEntries(
+      CATEGORIES.map(category => [category, category === 'body' || category === 'abstract'])
+    ) as Record<WordCategory, boolean>,
+    showBreakdown: true,
+    showSections: true
+  };
+}
+
+export function normalizePrefs(raw: unknown): WordPrefs {
+  const base = defaultPrefs();
+  if (!raw || typeof raw !== 'object') return base;
+  const value = raw as Partial<WordPrefs>;
+  base.scope =
+    value.scope === 'project' || value.scope === 'file' || value.scope === 'selection' ? value.scope : base.scope;
+  if (value.categories && typeof value.categories === 'object') {
+    for (const category of CATEGORIES) {
+      const flag = (value.categories as Record<string, unknown>)[category];
+      if (typeof flag === 'boolean') base.categories[category] = flag;
+    }
+  }
+  if (typeof value.showBreakdown === 'boolean') base.showBreakdown = value.showBreakdown;
+  if (typeof value.showSections === 'boolean') base.showSections = value.showSections;
+  return base;
+}
+
+export interface Tally {
+  en: number;
+  zh: number;
+  units: { label: string; count: number }[];
+}
+
+function emptyTally(): Tally {
+  return { en: 0, zh: 0, units: [] };
+}
+
+/**
+ * Totals for the chosen categories. Prose categories produce separate English word and
+ * Chinese character counts; citation and math records stay separate units even
+ * though their serialized counts live in `en`.
+ */
+export function tallyStats(
+  stats: WordStats | null | undefined,
+  prefs: Pick<WordPrefs, 'categories'>,
+  locale?: string
+): Tally {
+  const tally = emptyTally();
+  if (!stats) return tally;
+  const { categoryLabels, unitLabels } = panelMessages(locale);
+  for (const category of CATEGORIES) {
+    if (!prefs.categories[category]) continue;
+    const record = stats.words[category];
+    if (!record) continue;
+    if (UNIT_CATEGORIES.has(category)) continue;
+    tally.en += record.en;
+    tally.zh += record.zh;
+  }
+  const units: { label: string; count: number }[] = [];
+  units.push({ label: unitLabels.inlineMath, count: stats.inlineMath });
+  units.push({ label: unitLabels.displayMath, count: stats.displayMath });
+  units.push({ label: unitLabels.figures, count: stats.figures });
+  units.push({ label: unitLabels.tables, count: stats.tables });
+  if (prefs.categories.citations) {
+    units.push({ label: categoryLabels.citations, count: stats.words.citations?.en ?? 0 });
+  }
+  if (prefs.categories.math) {
+    units.push({ label: categoryLabels.math, count: stats.words.math?.en ?? 0 });
+  }
+  tally.units = units;
+  return tally;
+}
+
+export function summaryText(tally: Tally, locale?: string): string {
+  return panelMessages(locale).summary(tally.en, tally.zh);
+}
+
+export function categoryValue(category: WordCategory, stats: WordStats, locale?: string): string {
+  const record = stats.words[category];
+  if (!record) return '0';
+  const messages = panelMessages(locale);
+  if (category === 'citations' || category === 'math') return messages.unitValue(record.en);
+  return messages.proseValue(record.en, record.zh);
+}
+
+function unitText(unit: { label: string; count: number }): string {
+  return `${unit.label} ${unit.count}`;
+}
+
+interface CachedReport {
+  workspaceId: string;
+  scope: WordScope;
+  report: WordReport;
+}
+
+const workspaceAtom = atom<string | null>(null);
+const openAtom = atom('texpane.wordCount.open', false);
+const settingsOpenAtom = atom('texpane.wordCount.settings', false);
+const reportAtom = atom<CachedReport | null>(null);
+const busyAtom = atom(false);
+const errorAtom = atom<WordPanelError | null>(null);
+const prefsAtom = atom<WordPrefs>('texpane.wordCount.prefs', defaultPrefs(), {
+  persist: 'workspace',
+  version: 1
+});
+
+/** Syncs the workspace the word-count section counts, resetting stale state. */
+export function setWordWorkspace(id: string | null): void {
+  if (read(workspaceAtom) === id) return;
+  cancelPending();
+  ++requestSeq;
+  set(workspaceAtom, id);
+  set(reportAtom, null);
+  set(errorAtom, null);
+  set(busyAtom, false);
+  lastFile = null;
+  stale = false;
+}
+
+/** Clears the cached report when the workspace changes or the panel is disposed. */
+export function resetWordCount(): void {
+  cancelPending();
+  ++requestSeq;
+  set(workspaceAtom, null);
+  set(reportAtom, null);
+  set(errorAtom, null);
+  set(busyAtom, false);
+  set(openAtom, false);
+  set(settingsOpenAtom, false);
+  lastFile = null;
+  stale = false;
+}
+
+let requestSeq = 0;
+let wordTimer: ReturnType<typeof setTimeout> | null = null;
+let stale = false;
+let lastFile: string | null = null;
+let visibleReader: (() => boolean) | null = null;
+
+function panelVisible(): boolean {
+  if (!visibleReader) return true;
+  try {
+    return visibleReader();
+  } catch {
+    return true;
+  }
+}
+
+function cancelPending(): void {
+  if (wordTimer) {
+    clearTimeout(wordTimer);
+    wordTimer = null;
+  }
+}
+
+function currentPrefs(): WordPrefs {
+  return normalizePrefs(read(prefsAtom));
+}
+
+async function loadReport(scope: WordScope, refresh = false): Promise<void> {
+  const ws = read(workspaceAtom);
+  if (!ws) return;
+  const seq = ++requestSeq;
+  set(busyAtom, true);
+  set(errorAtom, null);
+  try {
+    const input = refresh ? { workspaceId: ws, scope, refresh: true } : { workspaceId: ws, scope };
+    const report = (await plugin.request('texpane.wordCount', input)) as WordReport;
+    if (seq !== requestSeq) return;
+    if (read(workspaceAtom) !== ws || currentPrefs().scope !== scope) return;
+    set(reportAtom, { workspaceId: ws, scope, report });
+    set(busyAtom, false);
+    stale = false;
+  } catch (err) {
+    if (seq !== requestSeq) return;
+    if (read(workspaceAtom) !== ws || currentPrefs().scope !== scope) return;
+    set(busyAtom, false);
+    set(reportAtom, null);
+    set(errorAtom, describeError(err));
+    stale = true;
+  }
+}
+
+function scheduleLoad(): void {
+  if (!read(openAtom) || !panelVisible()) {
+    stale = true;
+    return;
+  }
+  if (wordTimer) clearTimeout(wordTimer);
+  wordTimer = setTimeout(() => {
+    wordTimer = null;
+    if (!read(openAtom) || !panelVisible()) {
+      stale = true;
+      return;
+    }
+    // Ordinary edits and cursor changes use the worker's cached recount.
+    void loadReport(currentPrefs().scope, false);
+  }, 360);
+}
+
+export interface WordPanelError {
+  message: string;
+  code?: string;
+}
+
+function describeError(err: unknown): WordPanelError {
+  if (err && typeof err === 'object') {
+    const e = err as { message?: string; code?: string };
+    if (e.message) return { message: e.message, code: e.code };
+    if (e.code) return { message: e.code, code: e.code };
+  }
+  return { message: String(err) };
+}
+
+/** Selection-scope errors that describe an empty or oversized selection rather than a failure. */
+function selectionNotice(error: WordPanelError, scope: WordScope, messages: PanelMessages): string | null {
+  if (scope !== 'selection') return null;
+  if (error.code === 'no_selection') return messages.noSelection;
+  if (error.code === 'selection_too_large') return messages.selectionTooLarge;
+  return null;
+}
+
+function openChanged(open: boolean): void {
+  set(openAtom, open);
+  if (!open) {
+    cancelPending();
+    return;
+  }
+  const ws = read(workspaceAtom);
+  if (!ws) return;
+  const prefs = currentPrefs();
+  const cached = read(reportAtom);
+  const valid = cached && cached.workspaceId === ws && cached.scope === prefs.scope;
+  if (!valid || stale) {
+    stale = false;
+    // First open is lazy: fetch only now, when the section becomes visible.
+    if (panelVisible()) void loadReport(prefs.scope, false);
+    else stale = true;
+  }
+}
+
+function changePrefs(next: WordPrefs): void {
+  const previous = currentPrefs();
+  set(prefsAtom, next);
+  if (previous.scope !== next.scope) {
+    cancelPending();
+    ++requestSeq;
+    set(reportAtom, null);
+    set(errorAtom, null);
+    set(busyAtom, false);
+    stale = false;
+    if (read(openAtom) && panelVisible()) void loadReport(next.scope, false);
+    else if (read(openAtom)) stale = true;
+  }
+}
+
+export function setupWordCount(ctx: PanelContext): void {
+  visibleReader = () => read(ctx.visible);
+  ctx.subscriptions.push(
+    plugin.on('texpane.stateChanged', event => {
+      if (!read(workspaceAtom) || event.workspaceId !== read(workspaceAtom)) return;
+      stale = true;
+      if (read(openAtom) && panelVisible()) scheduleLoad();
+    })
+  );
+  ctx.subscriptions.push(
+    plugin.on('texpane.editorLocation', event => {
+      if (!read(workspaceAtom) || event.workspaceId !== read(workspaceAtom)) return;
+      const scope = currentPrefs().scope;
+      if (scope === 'project') return;
+      if (scope === 'file') {
+        if (event.file === lastFile) return;
+        lastFile = event.file;
+        stale = true;
+        if (read(openAtom) && panelVisible()) scheduleLoad();
+        return;
+      }
+      // Selection scope only; debounced so cursor movement does not flood the worker.
+      stale = true;
+      if (read(openAtom) && panelVisible()) scheduleLoad();
+    })
+  );
+  ctx.subscriptions.push({
+    dispose() {
+      visibleReader = null;
+      cancelPending();
+      ++requestSeq;
+    }
+  });
+}
+
+function revealSection(workspaceId: string, file: string, line: number): void {
+  const seq = requestSeq;
+  void (async () => {
+    try {
+      const result = await plugin.request('texpane.reveal', {
+        workspaceId,
+        file,
+        line: line || 1,
+        column: null
+      });
+      if (result?.error) throw new Error(result.error);
+    } catch (err) {
+      if (seq === requestSeq && read(workspaceAtom) === workspaceId) {
+        set(errorAtom, describeError(err));
+      }
+    }
+  })();
+}
+
+function scopeOptions(messages: PanelMessages): { value: WordScope; label: string }[] {
+  return [
+    { value: 'project', label: messages.scopeProject },
+    { value: 'file', label: messages.scopeFile },
+    { value: 'selection', label: messages.scopeSelection }
+  ];
+}
+
+export function WordCountSection() {
+  const m = panelMessages(env.locale);
+  const scopeOptionsList = scopeOptions(m);
+  const workspaceId = read(workspaceAtom);
+  const open = read(openAtom);
+  const prefs = normalizePrefs(read(prefsAtom));
+  const cached = read(reportAtom);
+  const busy = read(busyAtom);
+  const error = read(errorAtom);
+  const settingsOpen = read(settingsOpenAtom);
+  const current =
+    cached && workspaceId && cached.workspaceId === workspaceId && cached.scope === prefs.scope ? cached : null;
+  const report = current?.report ?? null;
+  const tally = tallyStats(report?.stats, prefs, env.locale);
+  // The collapsed summary stays cached; expanded reports show labelled totals instead.
+  const title = current && !open ? m.wordCountWithSummary(summaryText(tally, env.locale)) : m.wordCount;
+  const notice = error ? selectionNotice(error, prefs.scope, m) : null;
+
+  const updatePrefs = (patch: Partial<WordPrefs>) => {
+    changePrefs({ ...prefs, ...patch });
+  };
+  const toggleCategory = (category: WordCategory, checked: boolean) => {
+    changePrefs({ ...prefs, categories: { ...prefs.categories, [category]: checked } });
+  };
+
+  return (
+    <Collapsible title={title} open={open} onChange={(value: boolean) => openChanged(value)}>
+      {open && (
+        <Stack gap="md">
+          <Row gap="sm" align="center" justify="between">
+            <Text size="sm" muted>
+              {scopeOptionsList.find(item => item.value === prefs.scope)?.label}
+            </Text>
+            <Row gap="xs" align="center">
+              {busy && <Spinner label={m.counting} labelHidden />}
+              <IconButton
+                label={m.refresh}
+                tooltip={m.refreshCount}
+                size="sm"
+                variant="ghost"
+                icon="refresh"
+                disabled={busy}
+                onPress={() => {
+                  cancelPending();
+                  if (panelVisible()) void loadReport(prefs.scope, true);
+                }}
+              />
+              <IconButton
+                size="sm"
+                variant="ghost"
+                icon="settings"
+                label={settingsOpen ? m.hideCountSettings : m.countSettings}
+                tooltip={settingsOpen ? m.hideCountSettings : m.countSettings}
+                onPress={() => set(settingsOpenAtom, !settingsOpen)}
+              />
+            </Row>
+          </Row>
+
+          {settingsOpen && (
+            <Stack gap="md">
+              <Select
+                label={m.countScope}
+                value={prefs.scope}
+                options={scopeOptionsList}
+                onChange={(value: string) => updatePrefs({ scope: value as WordScope })}
+              />
+              <Stack gap="sm">
+                <Text size="sm" muted>
+                  {m.includedCategories}
+                </Text>
+                <Grid columns={2} gap="sm">
+                  {CATEGORIES.map(category => (
+                    <Checkbox
+                      key={category}
+                      label={m.categoryLabels[category]}
+                      checked={prefs.categories[category]}
+                      onChange={(checked: boolean) => toggleCategory(category, checked)}
+                    />
+                  ))}
+                </Grid>
+              </Stack>
+              <Stack gap="sm">
+                <Text size="sm" muted>
+                  {m.show}
+                </Text>
+                <Checkbox
+                  label={m.categoryBreakdown}
+                  checked={prefs.showBreakdown}
+                  onChange={(checked: boolean) => updatePrefs({ showBreakdown: checked })}
+                />
+                <Checkbox
+                  label={m.sectionCounts}
+                  checked={prefs.showSections}
+                  onChange={(checked: boolean) => updatePrefs({ showSections: checked })}
+                />
+              </Stack>
+            </Stack>
+          )}
+
+          {error &&
+            (notice !== null ? (
+              <Text size="sm" muted>
+                {notice}
+              </Text>
+            ) : (
+              <Callout tone="danger" title={m.countingFailed}>
+                {error.message}
+              </Callout>
+            ))}
+
+          {!report && busy && <Spinner label={m.counting} />}
+
+          {report && (
+            <Stack gap="md">
+              <Stack gap="xs">
+                <Row gap="lg" wrap>
+                  <Row gap="xs" align="center">
+                    <Text size="sm" muted>
+                      {m.englishWords}
+                    </Text>
+                    <Text weight="semibold">{String(tally.en)}</Text>
+                  </Row>
+                  <Row gap="xs" align="center">
+                    <Text size="sm" muted>
+                      {m.chineseCharacters}
+                    </Text>
+                    <Text weight="semibold">{String(tally.zh)}</Text>
+                  </Row>
+                </Row>
+                <Row gap="md" wrap>
+                  {tally.units.map(unit => (
+                    <Text key={unit.label} size="sm" muted>
+                      {unitText(unit)}
+                    </Text>
+                  ))}
+                </Row>
+              </Stack>
+
+              {prefs.showBreakdown && (
+                <Stack gap="xs">
+                  <Text size="sm" weight="medium">
+                    {m.categoryBreakdown}
+                  </Text>
+                  {CATEGORIES.filter(category => prefs.categories[category]).map(category => (
+                    <Row key={category} justify="between" gap="sm">
+                      <Text size="sm">{m.categoryLabels[category]}</Text>
+                      <Text size="sm" muted>
+                        {categoryValue(category, report.stats, env.locale)}
+                      </Text>
+                    </Row>
+                  ))}
+                </Stack>
+              )}
+
+              {prefs.showSections && report.sections.length > 0 && (
+                <Stack gap="xs">
+                  <Text size="sm" weight="medium">
+                    {m.sectionCounts}
+                  </Text>
+                  <List>
+                    {report.sections.map((section, idx) => {
+                      const part = tallyStats(section.stats, prefs, env.locale);
+                      return (
+                        <ListItem
+                          key={`${section.file}:${section.line}:${idx}`}
+                          title={section.title || m.untitled}
+                          description={summaryText(part, env.locale)}
+                          onPress={() => {
+                            if (workspaceId) revealSection(workspaceId, section.file, section.line);
+                          }}
+                        />
+                      );
+                    })}
+                  </List>
+                </Stack>
+              )}
+
+              {report.notices.length > 0 && (
+                <Callout tone="neutral" title={m.note}>
+                  <Stack gap="xs">
+                    {report.notices.map((notice, idx) => (
+                      <Text key={idx} size="sm">
+                        {notice}
+                      </Text>
+                    ))}
+                  </Stack>
+                </Callout>
+              )}
+
+              {prefs.scope !== 'selection' && typeof report.texcount === 'number' && (
+                <Collapsible title={m.texcountReference} defaultOpen={false}>
+                  <Text size="sm" muted>
+                    {m.texcountReferenceValue(report.texcount)}
+                  </Text>
+                </Collapsible>
+              )}
+            </Stack>
+          )}
+        </Stack>
+      )}
+    </Collapsible>
+  );
+}

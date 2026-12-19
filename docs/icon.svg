@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="TeXPane">
+  <rect width="256" height="256" rx="56" fill="#113440"/>
+  <path d="M30 58q0-13 13-13h82v166H43q-13 0-13-13Z" fill="#f8f4e9"/>
+  <path d="M140 45h73q13 0 13 13v140q0 13-13 13h-73Z" fill="#80dfc5"/>
+  <path d="M44 86h68l1 24h-6q-2-16-15-16h-6v59q0 8 13 8v6H57v-6q13 0 13-8V94h-6q-13 0-15 16h-6Z" fill="#113440"/>
+  <path d="M158 90h50m-50 25h35m-35 25h50m-50 25h28" fill="none" stroke="#113440" stroke-width="9" stroke-linecap="round"/>
+</svg>

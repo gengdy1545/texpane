@@ -1,0 +1,44 @@
+\documentclass[12pt]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage{amsmath,tikz,booktabs}
+\definecolor{wave}{HTML}{126D91}
+\definecolor{damp}{HTML}{C16931}
+
+\title{Damped Harmonic Motion}
+\author{TeXPane Laboratory Notes}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Two oscillators}
+Both oscillators start at the same displacement.
+Damping reduces the amplitude of the second
+oscillator with each cycle.
+
+\begin{align}
+  x_1(t) &= A \cos(\omega t), \\
+  x_2(t) &= A e^{-\gamma t}\cos(\omega t).
+\end{align}
+
+\begin{figure}[ht]
+  \centering
+  \input{sections/curves}
+  \caption{Displacement over four cycles.}
+\end{figure}
+
+\section{Amplitude decay}
+The envelope is $A e^{-\gamma t}$. For a decay
+rate of $\gamma = 0.25$, the amplitude falls
+by half in $\ln 2 / \gamma \approx 2.77$ seconds.
+
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+Time (s) & 0 & 2 & 4 & 6 & 8 \\
+\midrule
+Amplitude & 1.00 & 0.61 & 0.37 & 0.22 & 0.14 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{document}
