@@ -115,19 +115,19 @@ export function relativeOutlineLevels(items: OutlineItem[]): Array<OutlineItem &
   return items.map(item => ({ ...item, indent: Math.max(0, Math.min(6, item.level - min)) }));
 }
 
-/** Detects whether a .tex file looks like a main document. */
+/** Detects whether a .tex file looks like a main document, ignoring TeX comments. */
 export function scoreMainCandidate(rel: string, content: string): number {
-  let score = 0;
-  const hasDocumentClass = /\\documentclass\b/.test(content);
+  const visible = content.split(/\r?\n/).map(stripTexComment).join('\n');
+  const hasDocumentClass = /\\documentclass\b/.test(visible);
   if (!hasDocumentClass) return -1;
-  score += 50;
-  if (/\\begin\s*\{document\}/.test(content)) score += 30;
+  let score = 50;
+  if (/\\begin\s*\{document\}/.test(visible)) score += 30;
   const base = (rel.split('/').pop() ?? '').toLowerCase();
   if (base === 'main.tex') score += 40;
   else if (base === 'paper.tex' || base === 'article.tex' || base === 'thesis.tex') score += 25;
   if (!rel.includes('/')) score += 10;
   // More included content suggests a top-level document, but keep it bounded.
-  const includes = (content.match(/\\(?:input|include)\s*\{/g) ?? []).length;
+  const includes = (visible.match(/\\(?:input|include)\s*\{/g) ?? []).length;
   score += Math.min(10, includes * 2);
   if (rel.includes('sections/') || rel.includes('chapters/')) score -= 15;
   return score;

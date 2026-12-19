@@ -5,15 +5,21 @@ import type {
   PdfInfo,
   ProjectConfig,
   ProjectConfigPatch,
+  ProjectSelection,
   SyncForwardResult
 } from '@texpane/core';
 import type { DocumentFingerprint } from './fingerprint';
 import type { WordReport, WordScope, WordStats } from '../../packages/core/src/word-count-types.js';
 
+/**
+ * Project selection generation from `PluginState.selection.generation`. Project actions carry
+ * the generation the caller acted on so the worker can reject stale requests.
+ */
 export interface WordCountInput {
   workspaceId: string;
   scope: WordScope;
   refresh?: boolean;
+  generation: number;
 }
 
 export interface GotoTarget {
@@ -27,16 +33,52 @@ export interface WorkspaceRequest {
   workspaceId?: string | null;
 }
 
-export interface ConfigPatchInput extends ProjectConfigPatch, WorkspaceRequest {}
+export interface ConfigPatchInput extends ProjectConfigPatch, WorkspaceRequest {
+  generation: number;
+}
 
 /** Which surface initiated a compile/stop request. */
 export type CompileOrigin = 'panel' | 'editor';
 
 export interface CompileControlInput extends WorkspaceRequest {
   origin?: CompileOrigin;
+  generation: number;
+}
+
+/** On-demand listing, scoped to the workspace only when no project was detected. */
+export interface ListMainFilesInput {
+  workspaceId: string;
+  generation: number;
+  /** Start at zero, then use the previous page's nextOffset. */
+  offset: number;
+}
+
+export interface ListMainFilesResult {
+  workspaceRelative?: boolean;
+  /** Workspace-relative when no project was detected, otherwise project-relative. */
+  files: string[];
+  nextOffset: number | null;
+}
+
+/** Panel-only request to select one discovered project inside the exact workspace. */
+export interface SelectProjectInput extends WorkspaceRequest {
+  /** Exact opaque workspace id the panel is displaying; focused fallback is not accepted. */
+  workspaceId: string;
+  /** Safe workspace-relative POSIX directory; `.` selects the workspace root. */
+  directory: string;
+  /** Explicit basename chosen from the fallback file list, never a trust override. */
+  main?: string;
+  /** Selection generation the panel acted on. */
+  generation: number;
 }
 
 export type EditorMatch = 'unique' | 'ambiguous' | 'none' | 'unavailable';
+
+export interface EditorConnection {
+  connected: boolean;
+  /** Worker-local generation only. Never disclose the SSH target or panel capability token. */
+  generation: number | null;
+}
 
 export interface EditorInitInput extends WorkspaceRequest {
   fingerprint: DocumentFingerprint;
@@ -45,17 +87,28 @@ export interface EditorInitInput extends WorkspaceRequest {
 export interface EditorInitResult {
   path: string | null;
   match: EditorMatch;
+  /** A failed document lookup does not imply loss of the SSH session. */
+  remoteConnected?: boolean;
+  failedStep?: 'project' | 'document';
   ambiguous: string[];
   mainFile: string | null;
   workspace: string | null;
+  /**
+   * Opaque Orca workspace identifier for matching later events, including when the
+   * result is unavailable. It is never a project root or other filesystem path.
+   */
   workspaceId: string | null;
   local: boolean;
   pendingGoto: GotoTarget | null;
+  /** Selection generation the editor is bound to; null when unavailable. */
+  selection: ProjectSelection | null;
   error?: string;
   code?: string;
 }
 
-export interface RevealInput extends GotoTarget, WorkspaceRequest {}
+export interface RevealInput extends GotoTarget, WorkspaceRequest {
+  generation: number;
+}
 
 export interface RevealResult {
   ok: boolean;
@@ -75,6 +128,8 @@ export interface EditorLocation {
 
 export interface EditorLocationEvent extends EditorLocation {
   workspaceId: string;
+  /** Selection generation the reporting editor frame is bound to. */
+  generation: number;
   selection?: WordStats | null;
   selectionTooLarge?: boolean;
 }
@@ -88,19 +143,16 @@ export type PluginCompileState = Omit<CompileState, 'logTail'>;
  * state updates stay small.
  */
 export interface PluginState {
-  projectRoot: string;
-  projectName: string;
+  hasFallbackFiles?: boolean;
   trusted: boolean;
   config: ProjectConfig;
   mainFiles: MainCandidate[];
   mainFile: string | null;
-  mainSource: 'pinned' | 'auto' | 'none';
   outline: OutlineItem[];
   compile: PluginCompileState;
   pdf: PdfInfo | null;
-  updatedAt: number;
-  watchEnabled: boolean;
-  serverVersion: string;
+  /** Bounded nested-project selection for the exact workspace. */
+  selection: ProjectSelection;
 }
 
 export interface StateWithEditorLocation extends PluginState {
@@ -110,6 +162,8 @@ export interface StateWithEditorLocation extends PluginState {
 
 export interface GotoEvent {
   workspaceId: string;
+  /** Selection generation that produced the jump; stale frames ignore it. */
+  generation: number;
   target: GotoTarget;
 }
 
@@ -118,7 +172,15 @@ export interface StateChangedEvent {
   state: PluginState;
 }
 
+/** Emitted when a verified remote connection is established or invalidated. */
+export interface RemoteChangedEvent {
+  workspaceId: string;
+  connected: boolean;
+}
+
 export interface ConsumeGotoInput extends WorkspaceRequest {
+  /** Selection generation the consuming editor frame is bound to. */
+  generation: number;
   path?: string | null;
 }
 
@@ -161,25 +223,131 @@ export interface ReverseSyncResult {
   error?: string;
 }
 
+export type RemoteConnectionTarget = 'none' | 'local' | 'remote';
+export type RemoteConnectionPhase = 'idle' | 'connecting' | 'connected' | 'retry' | 'disconnected';
+
+/** Sanitized failure codes for the managed SSH connection flow. */
+export type ManagedConnectionCode =
+  | 'managed_unavailable'
+  | 'managed_no_match'
+  | 'managed_target_changed'
+  | 'managed_invalid_alias'
+  | 'managed_node_required'
+  | 'managed_start_failed'
+  | 'managed_tunnel_failed'
+  | 'managed_timeout'
+  | 'cancelled';
+
+export type RemoteConnectionErrorCode =
+  | 'not_remote'
+  | 'no_workspace'
+  | 'workspace_unlisted'
+  | 'workspace_unavailable'
+  | 'unsupported_host'
+  | 'invalid_params'
+  | 'too_many_connections'
+  | 'project_mismatch'
+  | 'version_mismatch'
+  | 'not_texpane'
+  | 'protocol_unsupported'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'bad_token'
+  | 'invalid_endpoint'
+  | 'invalid_token'
+  | 'invalid_expected_root'
+  | 'unreachable'
+  | 'timeout'
+  | 'aborted'
+  | 'invalid_response'
+  | 'response_too_large'
+  | 'unexpected_redirect'
+  | 'target_changed'
+  | 'cancelled'
+  | 'connect_failed'
+  | 'remote_not_connected'
+  | ManagedConnectionCode;
+
+/** Sanitized connection state; never includes workspace ids, paths, origins or tokens. */
+export interface RemoteConnectionStatus {
+  target: RemoteConnectionTarget;
+  phase: RemoteConnectionPhase;
+  canConnect: boolean;
+  canDisconnect: boolean;
+  code?: RemoteConnectionErrorCode;
+  /**
+   * Opaque worker-scoped nonce for the exact target this status describes. The panel
+   * returns it with connect/disconnect so a focus switch cannot retarget the form.
+   */
+  targetToken?: string;
+  /**
+   * Safe display label of the confirmed managed environment while connected or reconnecting.
+   * It is never an environment id, SSH alias or project path.
+   */
+  environment?: string;
+}
+
+export interface RemoteDisconnectInput extends WorkspaceRequest {
+  /** Opaque target token returned by remoteStatus or a connection response. */
+  targetToken: string;
+}
+
+/** Panel-only request to find a managed SSH connection for the token's exact target. */
+export interface ManagedDiscoverInput {
+  /** Opaque target token returned by remoteStatus for the form's intended target. */
+  targetToken: string;
+  /** Opaque choice token returned by a previous choose result for the same target. */
+  choiceToken?: string;
+}
+
+export interface ManagedChoice {
+  /** Opaque worker-scoped token for one selectable environment; never the environment id. */
+  choiceToken: string;
+  /** Safe display label for the environment. */
+  label: string;
+}
+
+export type ManagedDiscoveryResult =
+  | { kind: 'choose'; choices: ManagedChoice[]; selectedChoiceToken?: string }
+  | { kind: 'confirm'; candidateToken: string; environment: string }
+  | { kind: 'error'; code: ManagedConnectionCode };
+
+/** Panel-only request to connect through managed SSH after explicit user confirmation. */
+export interface ManagedConnectInput {
+  /** Opaque target token returned by remoteStatus for the form's intended target. */
+  targetToken: string;
+  /** Opaque candidate token returned by a managedDiscover confirmation. */
+  candidateToken: string;
+  approved: true;
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'texpane.getState': { input: WorkspaceRequest; output: StateWithEditorLocation };
+    'texpane.listMainFiles': { input: ListMainFilesInput; output: ListMainFilesResult };
+    'texpane.selectProject': { input: SelectProjectInput; output: PluginState };
     'texpane.wordCount': { input: WordCountInput; output: WordReport };
     'texpane.refresh': { input: WorkspaceRequest; output: PluginState };
     'texpane.updateConfig': { input: ConfigPatchInput; output: PluginState };
     'texpane.compile': { input: CompileControlInput; output: PluginState };
     'texpane.stop': { input: CompileControlInput; output: PluginState };
     'texpane.reveal': { input: RevealInput; output: RevealResult };
+    'texpane.editorConnection': { input: { workspaceId: string }; output: EditorConnection };
     'texpane.editorInit': { input: EditorInitInput; output: EditorInitResult };
     'texpane.consumeGoto': { input: ConsumeGotoInput; output: GotoTarget | null };
     'texpane.editorLocation': { input: EditorLocationEvent; output: EditorLocationResult };
     'texpane.pdfChunk': { input: PdfChunkInput; output: PdfChunkResult };
     'texpane.forwardSync': { input: ForwardSyncInput; output: ForwardSyncOutput };
     'texpane.reverseSync': { input: ReverseSyncInput; output: ReverseSyncResult };
+    'texpane.remoteStatus': { input: WorkspaceRequest; output: RemoteConnectionStatus };
+    'texpane.remoteDisconnect': { input: RemoteDisconnectInput; output: RemoteConnectionStatus };
+    'texpane.managedDiscover': { input: ManagedDiscoverInput; output: ManagedDiscoveryResult };
+    'texpane.managedConnect': { input: ManagedConnectInput; output: RemoteConnectionStatus };
   }
   interface PluginPanelEvents {
     'texpane.stateChanged': StateChangedEvent;
     'texpane.goto': GotoEvent;
     'texpane.editorLocation': EditorLocationEvent;
+    'texpane.remoteChanged': RemoteChangedEvent;
   }
 }

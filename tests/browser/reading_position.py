@@ -31,8 +31,10 @@ def columns(project: Path) -> list[str]:
 
 def exercise(project: Path, _state: Path, shots: Path, host: HostClient, lines: list[str]) -> dict:
     flow = Flow(shots.parent, host, project, shots, BRIDGE_HELPER.read_text(encoding="utf-8"))
+    initial_state = host.rpc("texpane.getState", {})
     host.rpc("texpane.updateConfig", {
-        "trusted": True, "compileMode": "manual", "engine": "pdflatex", "main": "main.tex"
+        "trusted": True, "compileMode": "manual", "engine": "pdflatex", "main": "main.tex",
+        "generation": initial_state["selection"]["generation"]
     })
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, executable_path=os.getenv("TEXPANE_CHROMIUM"))

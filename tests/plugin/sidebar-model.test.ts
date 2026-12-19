@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { MainCandidate, OutlineItem, ProjectConfig } from '@texpane/core';
-import { currentSection, mainOptions, outlineTree } from '../../plugin/src/sidebar-model.js';
+import type { MainCandidate, OutlineItem, ProjectConfig, ProjectSelection } from '@texpane/core';
+import { panelMessages } from '../../plugin/src/panel-messages.js';
 import type { PluginState } from '../../plugin/src/protocol.js';
+import {
+  acceptsEditorLocation,
+  currentSection,
+  directoryLabel,
+  isSelectionChangeError,
+  mainFileTree,
+  mainMenu,
+  mainOptions,
+  outlineTree,
+  projectView
+} from '../../plugin/src/sidebar-model.js';
 
 const config: ProjectConfig = { main: null, engine: 'pdflatex', compileMode: 'on-save', trusted: false };
 
@@ -24,7 +35,7 @@ function item(level: number, title: string, file = 'main.tex', line = 1): Outlin
 }
 
 describe('sidebar main options', () => {
-  it('offers auto first and basenames for unique candidates', () => {
+  it('lists only real candidate paths with basenames when they are unique', () => {
     const options = mainOptions(
       state({
         mainFile: 'chapters/intro.tex',
@@ -32,25 +43,19 @@ describe('sidebar main options', () => {
       })
     );
     expect(options).toEqual([
-      { value: '@auto', label: 'intro.tex' },
       { value: 'main.tex', label: 'main.tex' },
-      { value: 'chapters/intro.tex', label: 'Pin as intro.tex' }
+      { value: 'chapters/intro.tex', label: 'intro.tex' }
     ]);
-    expect(options.every(o => !('title' in o))).toBe(true);
+    expect(options.every(o => !('title' in o) && !o.value.startsWith('@'))).toBe(true);
   });
 
-  it('omits the detected filename from the auto option when pinned', () => {
-    const options = mainOptions(
-      state({
-        mainFile: 'a/main.tex',
-        mainFiles: [candidate('a/main.tex')],
-        config: { ...config, main: 'a/main.tex' }
-      })
-    );
-    expect(options[0]).toEqual({ value: '@auto', label: 'Auto-detect' });
+  it('offers one option for a single main file', () => {
+    expect(mainOptions(state({ mainFile: 'main.tex', mainFiles: [candidate('main.tex')] }))).toEqual([
+      { value: 'main.tex', label: 'main.tex' }
+    ]);
   });
 
-  it('uses relative paths when basenames collide', () => {
+  it('disambiguates duplicate basenames with their relative paths', () => {
     const options = mainOptions(
       state({
         mainFile: 'a/main.tex',
@@ -58,26 +63,22 @@ describe('sidebar main options', () => {
       })
     );
     expect(options).toEqual([
-      { value: '@auto', label: 'a/main.tex' },
-      { value: 'a/main.tex', label: 'Pin as a/main.tex' },
+      { value: 'a/main.tex', label: 'a/main.tex' },
       { value: 'b/main.tex', label: 'b/main.tex' },
       { value: 'c/unique.tex', label: 'unique.tex' }
     ]);
   });
 
-  it('keeps a pinned path reachable when it is not a candidate', () => {
-    const options = mainOptions(
-      state({
-        mainFile: 'other.tex',
-        mainFiles: [candidate('main.tex')],
-        config: { ...config, main: 'other.tex' }
-      })
+  it('keeps the effective main file reachable but never a stale configured path', () => {
+    const effective = mainOptions(state({ mainFile: 'other.tex', mainFiles: [candidate('main.tex')] }));
+    expect(effective.map(o => o.value)).toEqual(['main.tex', 'other.tex']);
+    const stale = mainOptions(
+      state({ mainFile: 'main.tex', mainFiles: [candidate('main.tex')], config: { ...config, main: 'gone.tex' } })
     );
-    expect(options.map(o => o.value)).toEqual(['@auto', 'main.tex', 'other.tex']);
-    expect(options[2]).toEqual({ value: 'other.tex', label: 'other.tex' });
+    expect(stale.map(o => o.value)).toEqual(['main.tex']);
   });
 
-  it('does not duplicate a pinned path that is already a candidate', () => {
+  it('does not duplicate the effective main file when it is already a candidate', () => {
     const options = mainOptions(
       state({
         mainFile: 'main.tex',
@@ -85,47 +86,149 @@ describe('sidebar main options', () => {
         config: { ...config, main: 'main.tex' }
       })
     );
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(1);
   });
 
-  it('handles an empty state', () => {
-    expect(mainOptions(state({}))).toEqual([{ value: '@auto', label: 'Auto-detect' }]);
+  it('is empty without candidates', () => {
+    expect(mainOptions(state({}))).toEqual([]);
   });
+});
 
-  it('uses Simplified Chinese labels for Chinese locales', () => {
-    const options = mainOptions(
-      state({
-        mainFile: 'chapters/intro.tex',
-        mainFiles: [candidate('main.tex'), candidate('chapters/intro.tex')]
-      }),
-      'zh-CN'
-    );
-    expect(options).toEqual([
-      { value: '@auto', label: 'intro.tex' },
-      { value: 'main.tex', label: 'main.tex' },
-      { value: 'chapters/intro.tex', label: '固定为 intro.tex' }
+const en = panelMessages('en');
+const zh = panelMessages('zh-CN');
+
+describe('main file picker', () => {
+  it('always offers browsing after detected files and restores automatic selection only for overrides', () => {
+    expect(mainMenu(state({}), en)).toEqual([{ value: 'browse', label: 'Choose another .tex file…' }]);
+    const detected = { mainFile: 'paper.tex', mainFiles: [candidate('paper.tex'), candidate('talk.tex')] };
+    expect(mainMenu(state(detected), en).map(o => o.value)).toEqual(['paper.tex', 'talk.tex', 'browse']);
+    const stale = state({ ...detected, config: { ...config, main: 'missing.tex' } });
+    expect(mainMenu(stale, zh).map(o => o.label)).toEqual([
+      'paper.tex',
+      'talk.tex',
+      '选择其他 .tex 文件…',
+      '恢复自动选择'
     ]);
-    expect(mainOptions(state({}), 'zh-CN')).toEqual([{ value: '@auto', label: '自动识别' }]);
   });
 
-  it('defaults to English for absent or unsupported locales', () => {
-    expect(mainOptions(state({}), undefined)).toEqual([{ value: '@auto', label: 'Auto-detect' }]);
-    expect(mainOptions(state({}), 'en-US')).toEqual([{ value: '@auto', label: 'Auto-detect' }]);
-    expect(mainOptions(state({}), 'fr-FR')).toEqual([{ value: '@auto', label: 'Auto-detect' }]);
-  });
-
-  it('uses relative labels for a pinned path that collides with a candidate basename', () => {
-    const options = mainOptions(
-      state({
-        mainFile: 'a/main.tex',
-        mainFiles: [candidate('a/main.tex')],
-        config: { ...config, main: 'b/main.tex' }
-      })
-    );
-    expect(options.slice(1)).toEqual([
-      { value: 'a/main.tex', label: 'a/main.tex' },
-      { value: 'b/main.tex', label: 'b/main.tex' }
+  it('groups by relative directory and keeps exact file keys, including deep paths and duplicate basenames', () => {
+    const deep = 'a/b/c/d/e/main.tex';
+    expect(mainFileTree(['main.tex', 'a/main.tex', 'a/main.tex', deep])).toEqual([
+      { key: 'main.tex', label: 'main.tex', icon: 'file-text' },
+      {
+        key: 'a/',
+        label: 'a',
+        icon: 'folder',
+        children: [
+          { key: 'a/main.tex', label: 'main.tex', icon: 'file-text' },
+          {
+            key: 'a/b/',
+            label: 'b',
+            icon: 'folder',
+            children: [
+              {
+                key: 'a/b/c/d/e/',
+                label: 'c/d/e',
+                icon: 'folder',
+                children: [{ key: deep, label: 'main.tex', icon: 'file-text' }]
+              }
+            ]
+          }
+        ]
+      }
     ]);
+  });
+});
+
+function selection(partial: Partial<ProjectSelection>): ProjectSelection {
+  return { directory: null, projects: [], folders: ['.'], generation: 1, truncated: false, ...partial };
+}
+
+describe('sidebar project view', () => {
+  it('hides the selector for a unique root project', () => {
+    expect(projectView(selection({ directory: '.', projects: ['.'] }), en)).toEqual({ kind: 'hidden' });
+  });
+
+  it('hides the selector for a single nested or manually selected project', () => {
+    expect(projectView(selection({ directory: 'papers/a', projects: ['papers/a'] }), en)).toEqual({
+      kind: 'hidden'
+    });
+    expect(projectView(selection({ directory: 'notes', projects: [] }), zh)).toEqual({ kind: 'hidden' });
+  });
+
+  it('offers a dropdown for several projects with the root first and localized', () => {
+    const view = projectView(selection({ directory: 'b', projects: ['b', '.', 'a'] }), zh);
+    expect(view).toEqual({
+      kind: 'select',
+      options: [
+        { value: '.', label: '工作区根目录' },
+        { value: 'a', label: 'a' },
+        { value: 'b', label: 'b' }
+      ],
+      value: 'b'
+    });
+  });
+
+  it('keeps a manually chosen folder selectable next to detected projects', () => {
+    const view = projectView(selection({ directory: 'notes', projects: ['a', 'b'] }), en);
+    expect(view.kind === 'select' && view.options.map(o => o.value)).toEqual(['a', 'b', 'notes']);
+    expect(view.kind === 'select' && view.value).toBe('notes');
+  });
+
+  it('starts unselected: no value, even for one detected project', () => {
+    expect(projectView(selection({ directory: null, projects: ['a', 'b'] }), en)).toMatchObject({
+      kind: 'select',
+      value: ''
+    });
+    expect(projectView(selection({ directory: null, projects: ['.'] }), en)).toEqual({
+      kind: 'select',
+      options: [{ value: '.', label: 'Workspace root' }],
+      value: ''
+    });
+  });
+
+  it('reports an empty workspace without detected projects or selection', () => {
+    expect(projectView(selection({}), en)).toEqual({ kind: 'empty' });
+  });
+
+  it('keeps labels unique when a real folder reads like the localized root', () => {
+    const view = projectView(selection({ directory: '.', projects: ['.', 'Workspace root'] }), en);
+    expect(view.kind === 'select' && view.options.map(o => o.label)).toEqual([
+      'Workspace root',
+      './Workspace root'
+    ]);
+    expect(directoryLabel('.', en)).toBe('Workspace root');
+    expect(directoryLabel('src', en)).toBe('src');
+  });
+});
+
+describe('editor location scoping', () => {
+  const event = { workspaceId: 'ws', generation: 4 };
+
+  it('accepts only the exact workspace and selected project generation', () => {
+    expect(acceptsEditorLocation(event, 'ws', 4)).toBe(true);
+    expect(acceptsEditorLocation(event, 'ws', 5)).toBe(false);
+    expect(acceptsEditorLocation(event, 'other', 4)).toBe(false);
+  });
+
+  it('rejects events without a generation and any event while no project is selected', () => {
+    expect(acceptsEditorLocation({ workspaceId: 'ws' }, 'ws', 4)).toBe(false);
+    expect(acceptsEditorLocation({ workspaceId: 'ws', generation: '4' }, 'ws', 4)).toBe(false);
+    expect(acceptsEditorLocation(event, 'ws', null)).toBe(false);
+    expect(acceptsEditorLocation(event, null, 4)).toBe(false);
+  });
+});
+
+describe('selection change errors', () => {
+  it('recognizes only stale or missing project selections', () => {
+    for (const code of ['stale_selection', 'stale_generation', 'no_project']) {
+      expect(isSelectionChangeError(Object.assign(new Error('x'), { code }))).toBe(true);
+    }
+    for (const code of ['unreachable', 'invalid_params', undefined]) {
+      expect(isSelectionChangeError(Object.assign(new Error('x'), { code }))).toBe(false);
+    }
+    expect(isSelectionChangeError(null)).toBe(false);
+    expect(isSelectionChangeError('stale_selection')).toBe(false);
   });
 });
 

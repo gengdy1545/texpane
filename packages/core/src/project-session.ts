@@ -26,6 +26,7 @@ import {
   isForbiddenSegment,
   isInsideRoot,
   isNestedRepositoryPath,
+  normalizeRelativePath,
   projectIdFor,
   resolveAllowedProjectPath,
   resolveToolReportedPath,
@@ -41,6 +42,8 @@ import {
   type FileMetadata
 } from './project-index.js';
 import { RevisionStore, type RevisionMeta } from './revision-store.js';
+import { checkRootIdentity, checkRootIdentitySync } from './root-identity.js';
+import { MAX_RELATIVE_PATH_LENGTH, isSafeRelativePath } from './safe-paths.js';
 import { synctexForward, synctexReverse } from './synctex.js';
 import type {
   CompileState,
@@ -61,6 +64,8 @@ import type {
 } from './types.js';
 
 export { TEXPANE_VERSION };
+/** Protocol version advertised by `/api/health` and required by remote clients. */
+export const REMOTE_PROTOCOL_VERSION = 2;
 export { MAX_REVISION_RANGE_BYTES } from './revision-store.js';
 const MAX_EDITABLE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_DEBOUNCE_MS = 400;
@@ -77,6 +82,19 @@ export interface ProjectSessionOptions {
   serverVersion?: string;
   /** Disable chokidar (tests that drive events manually). */
   watch?: boolean;
+}
+
+/** Internal workspace scope passed by {@link WorkspaceSession} when opening a child session. */
+export interface ProjectSessionScope {
+  /** Immutable canonical workspace root used to classify replaced project directories. */
+  workspaceAnchor: string;
+  /** Child-relative directories that are separate detected nested projects. */
+  nestedProjects?: readonly string[];
+}
+
+interface InternalSessionScope {
+  workspaceAnchor: string | null;
+  nestedProjects: readonly string[];
 }
 
 interface CurrentRun {
@@ -99,6 +117,8 @@ export class ProjectSession {
   private readonly emitter = new EventEmitter();
   private readonly externalDebounceMs: number;
   private readonly watchEnabledOption: boolean;
+  private readonly workspaceAnchor: string | null;
+  private nestedProjectExcludes: string[];
 
   private config: ProjectConfig = { ...DEFAULT_PROJECT_CONFIG };
   private files: FileNode[] = [];
@@ -149,7 +169,10 @@ export class ProjectSession {
   private readonly pendingChanges = new Map<string, { version: number; buffer?: Buffer }>();
   private readonly inFlightSaves = new Map<string, number>();
 
-  constructor(options: ProjectSessionOptions) {
+  private constructor(
+    options: ProjectSessionOptions,
+    scope: InternalSessionScope = { workspaceAnchor: null, nestedProjects: [] }
+  ) {
     this.rootReal = options.root;
     this.projectName = path.basename(options.root);
     this.stateDir = path.resolve(options.stateDir);
@@ -160,6 +183,8 @@ export class ProjectSession {
     this.configStore = options.configStore ?? new FileProjectConfigStore(this.stateDir);
     this.externalDebounceMs = options.externalDebounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.watchEnabledOption = options.watch !== false;
+    this.workspaceAnchor = scope.workspaceAnchor;
+    this.nestedProjectExcludes = normalizeNestedProjects(scope.nestedProjects);
   }
 
   static async open(options: ProjectSessionOptions): Promise<ProjectSession> {
@@ -170,17 +195,29 @@ export class ProjectSession {
     } catch {
       throw new ProjectError('not_found', 'Project directory does not exist or cannot be accessed.');
     }
-    // Resolve existing ancestors before creating any directories or binding the config store.
-    const stateDir = await canonicalizePath(options.stateDir);
-    for (const candidate of [stateDir, path.resolve(options.stateDir)]) {
-      if (candidate === root || isInsideRoot(root, candidate)) {
-        throw new ProjectError(
-          'not_allowed',
-          'The state directory must not be inside the project source directory.'
-        );
-      }
-    }
+    const stateDir = await resolveStateDir(options.stateDir, root);
     const session = new ProjectSession({ ...options, root, stateDir });
+    await session.init();
+    return session;
+  }
+
+  /**
+   * Opens a workspace-scoped child session. The requested root path must already be the canonical
+   * directory inside the immutable workspace anchor; a replaced directory is never silently rebound.
+   */
+  static async openScoped(options: ProjectSessionOptions, scope: ProjectSessionScope): Promise<ProjectSession> {
+    const anchor = scope.workspaceAnchor;
+    const expected = path.resolve(options.root);
+    if (expected !== anchor && !isInsideRoot(anchor, expected)) {
+      throw new ProjectError('outside_project', 'Project directory escapes the workspace root.');
+    }
+    const failure = await checkRootIdentity(expected, anchor);
+    if (failure) throw new ProjectError(failure.code, failure.message);
+    const stateDir = await resolveStateDir(options.stateDir, expected);
+    const session = new ProjectSession(
+      { ...options, root: expected, stateDir },
+      { workspaceAnchor: anchor, nestedProjects: scope.nestedProjects ?? [] }
+    );
     await session.init();
     return session;
   }
@@ -207,6 +244,46 @@ export class ProjectSession {
 
   private get projectBuildRoot(): string {
     return path.join(this.projectStateDir, 'build');
+  }
+
+  private async verifyRootIdentity(): Promise<void> {
+    const failure = await checkRootIdentity(this.rootReal, this.workspaceAnchor);
+    if (failure) throw new ProjectError(failure.code, failure.message);
+  }
+
+  private verifyRootIdentitySync(): void {
+    const failure = checkRootIdentitySync(this.rootReal, this.workspaceAnchor);
+    if (failure) throw new ProjectError(failure.code, failure.message);
+  }
+
+  private rootIdentityValidSync(): boolean {
+    return checkRootIdentitySync(this.rootReal, this.workspaceAnchor) === null;
+  }
+
+  private isInNestedProject(rel: string): boolean {
+    for (const prefix of this.nestedProjectExcludes) {
+      if (rel === prefix || rel.startsWith(`${prefix}/`)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Updates the child-relative directories of separate detected nested projects. Used by the
+   * workspace session after rediscovery so parent selections never offer nested project mains.
+   */
+  setNestedProjects(projects: readonly string[]): Promise<void> {
+    const normalized = normalizeNestedProjects(projects);
+    const run = this.refreshChain.then(async () => {
+      if (this.closed) return;
+      if (sameProjects(this.nestedProjectExcludes, normalized)) return;
+      this.nestedProjectExcludes = normalized;
+      await this.clearStalePinnedMain();
+      if (this.closed) return;
+      this.applyDerivedFromIndex();
+      this.emitState();
+    });
+    this.refreshChain = run.catch(() => undefined);
+    return run;
   }
 
   buildDirFor(mainFile: string, engine: Engine): string {
@@ -293,9 +370,10 @@ export class ProjectSession {
 
   private async scanAndParse(): Promise<void> {
     if (this.closed) return;
+    await this.verifyRootIdentity();
     this.index.beginReset();
     try {
-      const { files } = await walkProjectFiles(this.rootReal);
+      const { files } = await walkProjectFiles(this.rootReal, { pinRoot: true });
       const entries = new Map<string, FileMetadata>();
       const readVersions = new Map<string, number>();
       const scanFile = async (rel: string) => {
@@ -331,6 +409,7 @@ export class ProjectSession {
       for (const rel of [...this.changeVersions.keys()]) {
         if (!entries.has(rel) && !this.pendingChanges.has(rel)) this.changeVersions.delete(rel);
       }
+      await this.clearStalePinnedMain();
     } finally {
       this.index.endReset();
     }
@@ -339,6 +418,44 @@ export class ProjectSession {
     } else {
       this.applyDerivedFromIndex();
     }
+  }
+
+  /** Removes a pinned main that no longer exists as an allowed own main inside the project. */
+  private async clearStalePinnedMain(): Promise<void> {
+    const pinned = this.config.main;
+    if (!pinned || this.pendingChanges.has(pinned)) return;
+    let exists = false;
+    if (!this.isInNestedProject(pinned)) {
+      try {
+        const resolved = await resolveAllowedProjectPath(this.rootReal, pinned, {
+          mustExist: true,
+          extensions: ['.tex'],
+          pinRoot: true
+        });
+        exists = resolved.rel === pinned;
+      } catch {
+        /* Missing or replaced main files are cleared below. */
+      }
+    }
+    if (!exists) this.forgetPinnedMain(pinned);
+  }
+
+  private forgetPinnedMain(rel: string): void {
+    if (this.config.main !== rel) return;
+    this.config = { ...this.config, main: null };
+    // Persist the cleared pin in order with other config writes without blocking discovery.
+    const persist = this.configChain.then(async () => {
+      try {
+        await this.verifyRootIdentity();
+        await this.configStore.save(this.rootReal, { ...this.config });
+      } catch {
+        /* best effort */
+      }
+    });
+    this.configChain = persist.then(
+      () => undefined,
+      () => undefined
+    );
   }
 
   /**
@@ -420,8 +537,12 @@ export class ProjectSession {
         }
         // A newer change arrived while reading; leave it dirty for the next pass.
         if (this.pendingChanges.get(rel)?.version !== pending.version) continue;
-        if (metadata === null) this.index.deleteEntry(rel);
-        else this.index.setEntry(rel, metadata);
+        if (metadata === null) {
+          this.index.deleteEntry(rel);
+          this.forgetPinnedMain(rel);
+        } else {
+          this.index.setEntry(rel, metadata);
+        }
         this.pendingChanges.delete(rel);
         this.updateDirty(rel);
         mutated = true;
@@ -443,7 +564,7 @@ export class ProjectSession {
       const meta = this.index.get(rel);
       if (!meta) continue;
       if (meta.hash !== null) hashes.set(rel, meta.hash);
-      if (meta.mainScore !== null && meta.mainScore >= 0) {
+      if (meta.mainScore !== null && meta.mainScore >= 0 && !this.isInNestedProject(rel)) {
         candidates.push({ file: rel, score: meta.mainScore, title: meta.title });
       }
       for (const asset of meta.assets) assets.add(asset);
@@ -468,7 +589,11 @@ export class ProjectSession {
   }
 
   private resolveMain(): void {
-    if (this.config.main && this.sourceFiles.includes(this.config.main)) {
+    if (
+      this.config.main &&
+      this.sourceFiles.includes(this.config.main) &&
+      !this.isInNestedProject(this.config.main)
+    ) {
       this.mainFile = this.config.main;
       this.mainSource = 'pinned';
       return;
@@ -491,6 +616,7 @@ export class ProjectSession {
   // --------------------------------------------------------------- reading
 
   async readFile(relInput: string): Promise<FileContent> {
+    await this.verifyRootIdentity();
     const resolved = await this.resolveProjectPath(relInput, { extensions: ALLOWED_SOURCE_EXTENSIONS });
     let buf: Buffer;
     let stat;
@@ -513,7 +639,7 @@ export class ProjectSession {
     options: { mustExist?: boolean; forWrite?: boolean; extensions?: readonly string[] } = {}
   ): Promise<{ abs: string; rel: string }> {
     try {
-      return await resolveAllowedProjectPath(this.rootReal, relInput, options);
+      return await resolveAllowedProjectPath(this.rootReal, relInput, { ...options, pinRoot: true });
     } catch (err) {
       if (err instanceof PathError) throw new ProjectError(err.code, err.message);
       throw err;
@@ -543,6 +669,7 @@ export class ProjectSession {
     expectedHash?: string | null
   ): Promise<FileContent> {
     if (this.closed) throw new ProjectError('bad_request', 'Project session is closed.');
+    await this.verifyRootIdentity();
     if (typeof content !== 'string') throw new ProjectError('bad_request', 'content must be a string');
     const buffer = Buffer.from(content, 'utf8');
     if (buffer.length > MAX_EDITABLE_BYTES) throw new ProjectError('too_large', 'File is too large to save.');
@@ -592,7 +719,11 @@ export class ProjectSession {
       await this.refreshPending();
       this.emitState();
       if (this.config.trusted && (this.config.compileMode === 'on-save' || this.config.compileMode === 'auto')) {
-        this.enqueueCompile('save');
+        try {
+          this.enqueueCompile('save');
+        } catch {
+          /* A replaced root or vanished main must not surface from an automatic save compile. */
+        }
       }
       const after = await fs.stat(resolved.abs);
       return { path: resolved.rel, content, hash, mtimeMs: after.mtimeMs, size: buffer.length };
@@ -616,12 +747,16 @@ export class ProjectSession {
   private async persistConfig(patch: ProjectConfigPatch): Promise<ProjectConfig> {
     if (this.closed) throw new ProjectError('bad_request', 'Project session is closed.');
     if (!patch || typeof patch !== 'object') throw new ProjectError('bad_request', 'Invalid config');
+    await this.verifyRootIdentity();
     const normalized: ProjectConfigPatch = { ...patch };
     if (typeof patch.main === 'string') {
       const resolved = await this.resolveProjectPath(patch.main, {
         mustExist: true,
         extensions: ['.tex']
       });
+      if (this.workspaceAnchor !== null && this.isInNestedProject(resolved.rel)) {
+        throw new ProjectError('not_allowed', 'The main file belongs to a separate nested project.');
+      }
       normalized.main = resolved.rel;
     }
     let next: ProjectConfig;
@@ -660,6 +795,7 @@ export class ProjectSession {
   // ------------------------------------------------------------- watching
 
   private async startWatcher(): Promise<void> {
+    await this.verifyRootIdentity();
     const ignored = (candidate: string): boolean => {
       const rel = toPosix(path.relative(this.rootReal, candidate));
       if (!rel || rel === '' || rel.startsWith('..')) return false;
@@ -714,6 +850,7 @@ export class ProjectSession {
 
   private async handleFsEvent(absPath: string, kind: 'change' | 'unlink'): Promise<void> {
     if (this.closed) return;
+    if (!this.rootIdentityValidSync()) return;
     if (!absPath.startsWith(this.rootReal + path.sep)) return;
     const rel = toPosix(path.relative(this.rootReal, absPath));
     if (!rel || isForbiddenRelativePath(rel) || isNestedRepositoryPath(this.rootReal, rel)) return;
@@ -779,6 +916,8 @@ export class ProjectSession {
   }
 
   private async handleAssetFsEvent(absPath: string, rel: string, kind: 'change' | 'unlink'): Promise<void> {
+    if (this.closed) return;
+    if (!this.rootIdentityValidSync()) return;
     if (kind === 'unlink') {
       this.initialAssets.delete(rel);
       this.knownAssetHashes.delete(rel);
@@ -832,12 +971,18 @@ export class ProjectSession {
     if (this.closed) return;
     if (!this.config.trusted) return;
     if (this.config.compileMode === 'manual') return;
+    if (!this.rootIdentityValidSync()) return;
     this.clearExternalCompileTimer();
     this.externalCompileTimer = setTimeout(() => {
       this.externalCompileTimer = null;
       if (this.closed) return;
       if (!this.config.trusted || this.config.compileMode === 'manual') return;
-      if (this.mainFile) this.enqueueCompile('external');
+      if (!this.mainFile) return;
+      try {
+        this.enqueueCompile('external');
+      } catch {
+        /* The root or main file changed before the automatic compile could start. */
+      }
     }, this.externalDebounceMs);
   }
 
@@ -875,6 +1020,7 @@ export class ProjectSession {
 
   enqueueCompile(reason: string): { started: boolean; queued: boolean } {
     if (this.closed) return { started: false, queued: false };
+    this.verifyRootIdentitySync();
     if (!this.config.trusted) {
       throw new ProjectError(
         'untrusted',
@@ -936,10 +1082,14 @@ export class ProjectSession {
       let result: Awaited<ReturnType<typeof runLatexmkCompile>> | null = null;
       let failure: string | null = null;
       try {
+        const rootFailure = await checkRootIdentity(this.rootReal, this.workspaceAnchor);
+        if (rootFailure) throw new ProjectError(rootFailure.code, rootFailure.message);
         const latexmkPath = await findExecutable('latexmk');
         if (!latexmkPath) {
           throw new Error('latexmk was not found; check the TeX Live installation and PATH.');
         }
+        const rootFailureAfter = await checkRootIdentity(this.rootReal, this.workspaceAnchor);
+        if (rootFailureAfter) throw new ProjectError(rootFailureAfter.code, rootFailureAfter.message);
         result = await runLatexmkCompile({
           projectRoot: this.rootReal,
           mainFileAbs,
@@ -1119,7 +1269,10 @@ export class ProjectSession {
     if (!synctexBin) throw new ProjectError('tool_missing', 'synctex command not found.');
     const hits = await synctexReverse(synctexBin, pdfPath, Math.trunc(page), x, y, { cwd: this.rootReal });
     for (const hit of hits) {
-      const resolved = await resolveToolReportedPath(this.rootReal, hit.input, { extensions: ['.tex'] });
+      const resolved = await resolveToolReportedPath(this.rootReal, hit.input, {
+        extensions: ['.tex'],
+        pinRoot: true
+      });
       if (!resolved) continue;
       if (!hasAllowedExtension(resolved.rel)) continue;
       return { file: resolved.rel, line: hit.line, column: hit.column };
@@ -1197,7 +1350,7 @@ export class ProjectSession {
       mainFiles: this.mainCandidates.map(c => ({ ...c })),
       mainFile: this.mainFile,
       mainSource: this.mainSource,
-      files: this.files,
+      files: cloneFileNodes(this.files),
       sourceFiles: [...this.sourceFiles],
       outline: this.outline.map(o => ({ ...o })),
       compile: {
@@ -1281,4 +1434,45 @@ function collectUsefulDirs(files: readonly string[]): string[] {
     }
   }
   return [...dirs].sort((a, b) => a.localeCompare(b));
+}
+
+function cloneFileNodes(nodes: readonly FileNode[]): FileNode[] {
+  return nodes.map(node =>
+    node.type === 'dir' ? { ...node, children: cloneFileNodes(node.children ?? []) } : { ...node }
+  );
+}
+
+function normalizeNestedProjects(projects: readonly string[] | undefined): string[] {
+  if (!projects) return [];
+  const out = new Set<string>();
+  for (const raw of projects) {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_RELATIVE_PATH_LENGTH) continue;
+    let rel: string;
+    try {
+      rel = normalizeRelativePath(raw);
+    } catch {
+      continue;
+    }
+    if (rel === '.' || rel !== raw) continue;
+    if (!isSafeRelativePath(rel) || isForbiddenRelativePath(rel)) continue;
+    out.add(rel);
+  }
+  return [...out].sort((a, b) => a.localeCompare(b));
+}
+
+function sameProjects(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+async function resolveStateDir(stateDirInput: string, root: string): Promise<string> {
+  const stateDir = await canonicalizePath(stateDirInput);
+  for (const candidate of [stateDir, path.resolve(stateDirInput)]) {
+    if (candidate === root || isInsideRoot(root, candidate)) {
+      throw new ProjectError(
+        'not_allowed',
+        'The state directory must not be inside the project source directory.'
+      );
+    }
+  }
+  return stateDir;
 }

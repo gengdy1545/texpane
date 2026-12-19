@@ -6,7 +6,7 @@
         "scripts/*.mjs",
         "tests/browser/*.{js,mjs}",
         "tests/plugin/*.test.ts",
-        "plugin/host.test.mjs",
+        "plugin/*.test.mjs",
         "plugin/src/panel.tsx",
         "plugin/src/editor/main.ts"
       ],

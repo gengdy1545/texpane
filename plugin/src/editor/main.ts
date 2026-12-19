@@ -1,6 +1,6 @@
 import { zhCN } from './zh-CN.js';
-import { WorkerMessageHandler } from 'pdfjs-dist/build/pdf.worker.mjs';
-import { pdfAssets } from './pdf-assets';
+import { pdfAssets } from '../../../packages/editor/src/pdf-offline.js';
+import { resolveUiLocale } from '../../../packages/editor/src/locale.js';
 import {
   TexEditor,
   PdfViewer,
@@ -9,31 +9,28 @@ import {
   type PdfStatus,
   type ReadingPosition
 } from '@texpane/editor';
+import type { ProjectSelection } from '@texpane/core';
 import type { PluginState } from '../protocol';
-import { isChinese } from '../locale';
 import { computeFingerprint } from '../fingerprint';
 import type {
+  EditorConnection,
   EditorInitResult,
   ForwardSyncOutput,
   GotoTarget,
   PdfChunkResult,
+  RemoteChangedEvent,
   ReverseSyncResult,
   StateChangedEvent,
   GotoEvent
 } from '../protocol';
 import { decodeDocument, encodeDocument, mergeLatexText } from './sync';
 import { selectionInfo } from './selection-info';
-
-// Force PDF.js' in-process (fake) worker: the bundled local ESM WorkerMessageHandler is
-// available synchronously, so PDF.js never calls `new Worker` or a dynamic import under
-// Orca's isolated frame CSP. No eval, no network, no external binary assets.
-(globalThis as unknown as { pdfjsWorker?: { WorkerMessageHandler: unknown } }).pdfjsWorker = {
-  WorkerMessageHandler
-};
+import { selectionChanged, selectionHasProject, selectionIdentity } from './selection';
+import { isRemoteChangeForWorkspace, parseRemoteChanged, resolveInitIdentity } from './remote-lifecycle';
 
 const orcaApi = (globalThis as { orca?: TeXpaneFrameOrca }).orca;
 
-let t = translator(zhCN, isChinese(orcaApi?.locale));
+let t = translator(zhCN, resolveUiLocale(orcaApi?.locale) === 'zh-CN');
 
 const byId = <T extends HTMLElement>(id: string): T | null => document.getElementById(id) as T | null;
 const appEl = byId<HTMLElement>('app');
@@ -63,7 +60,7 @@ const toastEl = byId<HTMLElement>('toast');
 const reverseSyncBtn = byId<HTMLButtonElement>('reverseSyncBtn');
 
 interface BufferedEvent {
-  type: 'goto' | 'state';
+  type: 'goto' | 'state' | 'remote';
   payload: unknown;
 }
 
@@ -73,10 +70,23 @@ let sessionDoc: TeXpaneFrameDocument | null = null;
 let disposed = false;
 let initialized = false;
 let initSeq = 0;
+let bindPendingSeq: number | null = null;
+let remoteConnectPending = false;
+let bindRetry: number | undefined;
+let checkingConnection = false;
+let stateReadFailed = false;
 let currentPath: string | null = null;
+/** Workspace this frame is pinned to; once known it never falls back to the focused workspace. */
+let pinnedWorkspaceId: string | null = null;
+/** Active workspace for requests; null while unavailable/disconnected/unbound. */
 let workspaceId: string | null = null;
+let remoteWorkspace = false;
+let remoteConnected = false;
 let workspaceName: string | null = null;
 let lastState: PluginState | null = null;
+/** Project selection this frame is bound to; changes force a safe rebind. */
+let currentSelection: ProjectSelection | null = null;
+let currentSelectionKey: string | null = null;
 let lastCursor: { line: number; column: number } = { line: 1, column: 0 };
 let pdfOnly = false;
 
@@ -172,7 +182,12 @@ function updateCursor(pos: { line: number; column: number }): void {
 const LOCATION_DEBOUNCE_MS = 250;
 
 function canReportLocation(): boolean {
-  return !disposed && initialized && Boolean(workspaceId && currentPath) && document.visibilityState === 'visible';
+  return (
+    !disposed &&
+    initialized &&
+    Boolean(workspaceId && currentPath && currentSelection) &&
+    document.visibilityState === 'visible'
+  );
 }
 
 function clearLocationTimer(): void {
@@ -198,11 +213,18 @@ async function reportEditorLocation(): Promise<void> {
   const ws = workspaceId;
   const file = currentPath;
   const line = lastCursor.line;
-  if (!ws || !file || !Number.isInteger(line) || line < 1) return;
-  // Every report carries the current selection statistics so same-line selection
-  // changes and selection clearing always reach the sidebar.
+  const selection = currentSelection;
+  if (!ws || !file || !selection || !Number.isInteger(line) || line < 1) return;
+  // Every report carries the bound selection generation and statistics so same-line
+  // selection changes and clearing reach the sidebar without crossing projects.
   try {
-    await request('texpane.editorLocation', { workspaceId: ws, file, line, ...selectionInfo(editor) });
+    await request('texpane.editorLocation', {
+      workspaceId: ws,
+      generation: selection.generation,
+      file,
+      line,
+      ...selectionInfo(editor)
+    });
   } catch {
     /* location tracking is best effort */
   }
@@ -224,8 +246,9 @@ function updateFileLabel(): void {
 
 function updateSyncControls(): void {
   const pdf = lastState?.pdf;
+  const selected = selectionHasProject(currentSelection);
   const available = Boolean(
-    workspaceId && pdf?.hasSynctex && pdf.rev === loadedPdfRev && !loadingPdfRev && !failedPdfRev
+    workspaceId && selected && pdf?.hasSynctex && pdf.rev === loadedPdfRev && !loadingPdfRev && !failedPdfRev
   );
   const canForward = available && Boolean(currentPath);
   if (forwardSyncBtn) forwardSyncBtn.disabled = !canForward;
@@ -242,10 +265,33 @@ function setPdfFallback(message: string | null): void {
   if (pdfContainer) pdfContainer.style.display = message ? 'none' : '';
 }
 
+function isRemoteDisconnected(): boolean {
+  return remoteWorkspace && Boolean(pinnedWorkspaceId) && !remoteConnected;
+}
+
 function applyState(state: PluginState): void {
+  if (disposed) return;
+  const nextKey = selectionIdentity(state.selection);
+  if (nextKey !== null) {
+    if (selectionChanged(currentSelectionKey, state.selection)) {
+      currentSelection = state.selection;
+      currentSelectionKey = nextKey;
+      handleSelectionChanged();
+      return;
+    }
+    currentSelection = state.selection;
+    currentSelectionKey = nextKey;
+  }
+  if (!workspaceId) return;
+  if (stateReadFailed) {
+    stateReadFailed = false;
+    setBindNotice(null);
+  }
   lastState = state;
   const running = Boolean(state.compile.running || state.compile.queued);
-  if (compileBtn) compileBtn.disabled = !running && (!state.trusted || !state.mainFile);
+  if (compileBtn) {
+    compileBtn.disabled = !running && (!state.trusted || !state.mainFile || !selectionHasProject(state.selection));
+  }
   showCompileBanner(state.compile.errorSummary ?? null, 'danger');
   if (!suppressAutoPdf && state.pdf && state.pdf.rev !== attemptedPdfRev) {
     void startPdfLoad(state.pdf.rev);
@@ -253,13 +299,32 @@ function applyState(state: PluginState): void {
   updateBuildState(lastState);
 }
 
+// The selected nested project changed: drop every bound view and in-flight call before
+// identifying the open buffer again inside the new project.
+function handleSelectionChanged(): void {
+  if (disposed) return;
+  clearLocationTimer();
+  workspaceId = null;
+  resetPreviewView();
+  setBindNotice(null);
+  setBindingState('pending');
+  void bindDocument();
+}
+
 interface BuildStatusView {
-  kind: 'idle' | 'untrusted' | 'running' | 'success' | 'stale' | 'error' | 'stopped';
+  kind: 'idle' | 'untrusted' | 'running' | 'success' | 'stale' | 'error' | 'stopped' | 'disconnected';
   label: string;
   detail: string;
 }
 
 function describeBuildStatus(state: PluginState | null): BuildStatusView {
+  if (isRemoteDisconnected()) {
+    return {
+      kind: 'disconnected',
+      label: t('Disconnected'),
+      detail: t('Connect this remote workspace in the TeXPane sidebar to compile and preview.')
+    };
+  }
   if (!state) return { kind: 'idle', label: t('Ready'), detail: t('Connecting to the project…') };
   const running = Boolean(state.compile.running || state.compile.queued);
   if (running) {
@@ -346,6 +411,65 @@ function handleViewerStatus(status: PdfStatus): void {
   if (zoomLabel) zoomLabel.textContent = `${Math.round(status.zoom * 100)}%`;
 }
 
+function createViewer(): void {
+  if (!pdfContainer || !orcaApi) return;
+  viewer = new PdfViewer(
+    pdfContainer,
+    {
+      onStatus: handleViewerStatus,
+      onSyncToSource: (page, x, y) => void runReverseSync({ page, x, y })
+    },
+    {
+      locale: orcaApi.locale,
+      assets: pdfAssets,
+      highlightDurationMs: 1500,
+      cMapUrl: null,
+      standardFontDataUrl: null
+    }
+  );
+}
+
+// Drops the rendered pages, canvases, pending PDF.js tasks and reading state with the
+// viewer instance so a disconnected project cannot leave stale preview content on screen.
+function recreateViewer(): void {
+  if (viewer) {
+    try {
+      viewer.destroy();
+    } catch {
+      /* ignore */
+    }
+    viewer = null;
+  }
+  if (pdfContainer) pdfContainer.replaceChildren();
+  createViewer();
+  handleViewerStatus({
+    loaded: false,
+    loading: false,
+    error: null,
+    page: 1,
+    pageCount: 0,
+    zoom: 1,
+    zoomMode: 'fit'
+  });
+}
+
+function resetPreviewView(): void {
+  ++pdfLoadSeq;
+  ++syncSeq;
+  currentPath = null;
+  stateReadFailed = false;
+  lastState = null;
+  attemptedPdfRev = loadingPdfRev = loadedPdfRev = failedPdfRev = null;
+  pdfFailureMessage = null;
+  suppressAutoPdf = false;
+  clearLocationTimer();
+  showCompileBanner(null);
+  if (compileBtn) compileBtn.disabled = true;
+  recreateViewer();
+  updateBuildState(null);
+  updateFileLabel();
+}
+
 function decodeBase64(input: string): Uint8Array {
   const binary = atob(input);
   const out = new Uint8Array(binary.length);
@@ -357,7 +481,8 @@ function requestPayload(input: unknown): unknown {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
   const obj = input as Record<string, unknown>;
   if ('workspaceId' in obj) return obj;
-  if (workspaceId) return { ...obj, workspaceId };
+  const scoped = workspaceId ?? pinnedWorkspaceId;
+  if (scoped) return { ...obj, workspaceId: scoped };
   return obj;
 }
 
@@ -465,15 +590,20 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
 
 async function refreshState(): Promise<void> {
   const ws = workspaceId;
+  const binding = initSeq;
   if (!ws) return;
   try {
     const prior = lastState;
     const state = await request<PluginState>('texpane.getState', { workspaceId: ws });
+    if (disposed || workspaceId !== ws || binding !== initSeq) return;
     if (lastState !== prior) return;
-    if (disposed || workspaceId !== ws) return;
     applyState(state);
   } catch (err) {
-    if (!disposed && workspaceId === ws && !bindNotice) {
+    if (disposed || workspaceId !== ws || binding !== initSeq) return;
+    if (remoteWorkspace && errorCode(err) === 'remote_not_connected') {
+      handleRemoteDisconnected();
+    } else if (!bindNotice) {
+      stateReadFailed = true;
       setBindNotice(t('Could not read project state. {0}', errorText(err)), 'warning');
     }
   }
@@ -484,6 +614,8 @@ async function manualRefreshPdf(): Promise<void> {
     await bindDocument();
     return;
   }
+  const ws = workspaceId;
+  const binding = initSeq;
   pdfLoadSeq++;
   loadingPdfRev = null;
   failedPdfRev = null;
@@ -495,6 +627,7 @@ async function manualRefreshPdf(): Promise<void> {
   } finally {
     suppressAutoPdf = false;
   }
+  if (disposed || workspaceId !== ws || binding !== initSeq) return;
   const rev = lastState?.pdf?.rev;
   if (rev) {
     await startPdfLoad(rev, true);
@@ -511,15 +644,25 @@ function handleGoto(target: GotoTarget | null): void {
 
 function deliverEvent(type: 'goto' | 'state', payload: unknown): void {
   if (!payload || typeof payload !== 'object') return;
-  if (!workspaceId) return;
-  if ((payload as { workspaceId?: unknown }).workspaceId !== workspaceId) return;
+  const eventWorkspaceId = (payload as { workspaceId?: unknown }).workspaceId;
   if (type === 'goto') {
+    if (!workspaceId || eventWorkspaceId !== workspaceId) return;
     const event = payload as GotoEvent;
+    if (!currentSelection || event.generation !== currentSelection.generation) return;
     handleGoto(event.target ?? null);
-  } else {
-    const event = payload as StateChangedEvent;
-    if (event.state) applyState(event.state);
+    return;
   }
+  // State events also reach an unbound frame so a later project selection can rebind it.
+  const scoped = workspaceId ?? pinnedWorkspaceId;
+  if (!scoped || eventWorkspaceId !== scoped) return;
+  const event = payload as StateChangedEvent;
+  if (!event.state) return;
+  if (remoteWorkspace && !remoteConnected) {
+    // A state notification may outlive a disconnect. Check the worker before rebinding.
+    void checkConnection();
+    return;
+  }
+  applyState(event.state);
 }
 
 function onScopedEvent(type: 'goto' | 'state', payload: unknown): void {
@@ -533,114 +676,312 @@ function onScopedEvent(type: 'goto' | 'state', payload: unknown): void {
 
 function replayBufferedEvents(): void {
   const pending = bufferedEvents.splice(0, bufferedEvents.length);
-  for (const event of pending) deliverEvent(event.type, event.payload);
+  for (const event of pending) {
+    if (event.type === 'remote') {
+      const remote = parseRemoteChanged(event.payload);
+      if (remote) deliverRemoteChange(remote);
+    } else {
+      deliverEvent(event.type, event.payload);
+    }
+  }
 }
 
-async function bindDocument(): Promise<void> {
+function deliverRemoteChange(event: RemoteChangedEvent): void {
+  if (!isRemoteChangeForWorkspace(event, pinnedWorkspaceId)) return;
+  if (event.connected) handleRemoteConnected();
+  else handleRemoteDisconnected();
+}
+
+function onRemoteChanged(payload: unknown): void {
+  const event = parseRemoteChanged(payload);
+  if (!event) return;
+  if (!initialized) {
+    if (bufferedEvents.length < 100) bufferedEvents.push({ type: 'remote', payload: event });
+    return;
+  }
+  deliverRemoteChange(event);
+}
+
+function handleRemoteConnected(): void {
+  if (!pinnedWorkspaceId) return;
+  if (bindPendingSeq !== null) {
+    // A connect can complete while editorInit for the disconnected state is still in
+    // flight. Remember the event and rebind once that attempt settles instead of dropping it.
+    remoteConnectPending = true;
+    return;
+  }
+  remoteConnectPending = false;
+  if (remoteConnected && workspaceId) {
+    void refreshState();
+    return;
+  }
+  remoteWorkspace = true;
+  remoteConnected = true;
+  setBindingState('pending');
+  setBindNotice(null);
+  setPdfFallback(t('Connecting to the remote workspace…'));
+  void bindDocument();
+}
+
+function handleRemoteDisconnected(): void {
+  if (!pinnedWorkspaceId || !remoteWorkspace) return;
+  remoteConnectPending = false;
+  const hadActiveState =
+    remoteConnected ||
+    workspaceId !== null ||
+    currentPath !== null ||
+    lastState !== null ||
+    loadedPdfRev !== null ||
+    loadingPdfRev !== null ||
+    attemptedPdfRev !== null ||
+    failedPdfRev !== null;
+  remoteConnected = false;
+  workspaceId = null;
+  ++initSeq;
+  cancelBindRetry();
+  bindPendingSeq = null;
+  clearLocationTimer();
+  if (hadActiveState) {
+    resetPreviewView();
+  } else {
+    updateSyncControls();
+    if (compileBtn) compileBtn.disabled = true;
+    updateBuildState(null);
+  }
+  setBindingState('unavailable');
+  setBindNotice(null);
+  setPdfFallback(t('Connect this remote workspace in the TeXPane sidebar to compile and preview.'));
+  updateFileLabel();
+  initialized = true;
+  bufferedEvents.length = 0;
+}
+
+// Read only the connection and selection generation for this frame's original workspace. Never start SSH or read
+// project data on the timer. A full bind still validates the target and fingerprint.
+async function checkConnection(): Promise<void> {
+  const id = pinnedWorkspaceId;
+  if (
+    !id ||
+    disposed ||
+    !remoteWorkspace ||
+    checkingConnection ||
+    bindPendingSeq !== null ||
+    document.visibilityState !== 'visible'
+  )
+    return;
+  const seq = initSeq;
+  checkingConnection = true;
+  try {
+    const priorSelection = currentSelectionKey;
+    const status = await request<EditorConnection>('texpane.editorConnection', { workspaceId: id });
+    if (
+      disposed ||
+      seq !== initSeq ||
+      priorSelection !== currentSelectionKey ||
+      document.visibilityState !== 'visible'
+    )
+      return;
+    if (status.connected === true && !remoteConnected) handleRemoteConnected();
+    else if (status.connected === false && remoteConnected) handleRemoteDisconnected();
+    else if (
+      status.connected &&
+      currentSelection &&
+      status.generation !== null &&
+      status.generation !== currentSelection.generation
+    )
+      handleSelectionChanged();
+  } catch {
+    // A failed bridge request is not proof of disconnection.
+  } finally {
+    checkingConnection = false;
+  }
+}
+
+function cancelBindRetry(): void {
+  window.clearTimeout(bindRetry);
+  bindRetry = undefined;
+}
+
+function retryBinding(attempt: number): void {
+  const delay = [350, 1200][attempt];
+  if (delay === undefined || document.visibilityState !== 'visible') return;
+  bindRetry = window.setTimeout(() => {
+    if (document.visibilityState === 'visible') void bindDocument(attempt + 1);
+  }, delay);
+}
+
+async function bindDocument(attempt = 0): Promise<void> {
   if (!editor || !sessionDoc || disposed) return;
   clearLocationTimer();
+  cancelBindRetry();
   const seq = ++initSeq;
-  let fingerprint;
+  bindPendingSeq = seq;
   try {
-    fingerprint = computeFingerprint(editor.getDoc());
-  } catch (err) {
-    setBindingState('error');
-    setBindNotice(t('Could not identify this document. {0}', errorText(err)), 'danger');
-    return;
-  }
-  const requestedWorkspace = workspaceId ?? (await readContextWorkspaceId());
-  if (seq !== initSeq || disposed) return;
-  let init: EditorInitResult;
-  try {
-    init = await request<EditorInitResult>('texpane.editorInit', {
-      workspaceId: requestedWorkspace,
-      fingerprint
-    });
-  } catch (err) {
+    let fingerprint;
+    try {
+      fingerprint = computeFingerprint(editor.getDoc());
+    } catch (err) {
+      setBindingState('error');
+      setBindNotice(t('Could not identify this document. {0}', errorText(err)), 'danger');
+      return;
+    }
+    const requestedWorkspace = pinnedWorkspaceId ?? (await readContextWorkspaceId());
     if (seq !== initSeq || disposed) return;
-    setBindingState('error');
-    setBindNotice(t('Could not connect to the local workspace. {0}', errorText(err)), 'warning');
-    return;
-  }
-  if (seq !== initSeq || disposed || !init) return;
-  workspaceId = init.workspaceId ?? requestedWorkspace ?? null;
-  workspaceName = init.workspace ?? workspaceName;
-  updateWorkspaceLabel();
+    if (requestedWorkspace && !pinnedWorkspaceId) pinnedWorkspaceId = requestedWorkspace;
+    let init: EditorInitResult;
+    try {
+      init = await request<EditorInitResult>('texpane.editorInit', {
+        workspaceId: requestedWorkspace,
+        fingerprint
+      });
+    } catch (err) {
+      if (seq !== initSeq || disposed) return;
+      workspaceId = null;
+      resetPreviewView();
+      setBindingState('error');
+      setBindNotice(null);
+      setPdfFallback(t('Could not connect to the workspace. {0}', errorText(err)));
+      retryBinding(attempt);
+      initialized = true;
+      replayBufferedEvents();
+      return;
+    }
+    if (seq !== initSeq || disposed || !init) return;
 
-  if (init.match === 'unavailable' || init.match === 'none') {
-    currentPath = null;
-    ++pdfLoadSeq;
-    lastState = null;
-    updateBuildState(null);
-    attemptedPdfRev = loadingPdfRev = loadedPdfRev = null;
-    if (compileBtn) compileBtn.disabled = true;
+    const identity = resolveInitIdentity(init, requestedWorkspace, pinnedWorkspaceId);
+    if (!identity.ok) {
+      setBindingState('error');
+      setBindNotice(t('This editor is bound to a different workspace.'), 'danger');
+      return;
+    }
+    pinnedWorkspaceId = identity.identity.pinnedWorkspaceId;
+    remoteWorkspace = identity.identity.remoteWorkspace;
+    remoteConnected = identity.identity.remoteConnected;
+    workspaceId = pinnedWorkspaceId;
+    workspaceName = init.workspace ?? workspaceName;
+    updateWorkspaceLabel();
+    if (init.selection) {
+      currentSelection = init.selection;
+      currentSelectionKey = selectionIdentity(init.selection);
+    } else if (init.match === 'unavailable') {
+      currentSelection = null;
+      currentSelectionKey = null;
+    }
+
+    if (init.match === 'unavailable') {
+      workspaceId = null;
+      if (remoteWorkspace && pinnedWorkspaceId) {
+        resetPreviewView();
+        setBindingState('unavailable');
+        setBindNotice(null);
+        if (remoteConnected) {
+          setPdfFallback(
+            init.failedStep === 'document'
+              ? t('Could not identify this document. Refresh the preview to try again.')
+              : t('Could not read the remote project. Refresh the preview to try again.')
+          );
+          retryBinding(attempt);
+        } else {
+          setPdfFallback(t('Connect this remote workspace in the TeXPane sidebar to compile and preview.'));
+        }
+      } else {
+        resetPreviewView();
+        setBindingState('unavailable');
+        setBindNotice(
+          init.code === 'unsupported_host'
+            ? t('This workspace cannot be opened as a local project.')
+            : (init.error ?? t('Open a local project or connect a remote workspace in the TeXPane sidebar.')),
+          'danger'
+        );
+        setPdfFallback(t('Open a local project or connect a remote workspace in the TeXPane sidebar.'));
+        updateFileLabel();
+      }
+      initialized = true;
+      replayBufferedEvents();
+      return;
+    }
+
     if (init.match === 'none') {
       // Orca exposes focused workspace metadata, not the document path. Never show
       // another project's PDF or allow builds when the buffer did not match.
       workspaceId = null;
-      workspaceName = null;
-      updateWorkspaceLabel();
+      resetPreviewView();
       setBindingState('none');
-      setBindNotice(t('Save this document and reopen it in its workspace.'));
-      setPdfFallback(t('Open the correct workspace and refresh to connect this document.'));
+      if (init.code === 'no_project') {
+        setBindNotice(null);
+        setPdfFallback(t('Select a project in the TeXPane sidebar to preview the PDF.'));
+      } else if (init.code === 'stale_selection' || init.code === 'cancelled') {
+        setBindingState('pending');
+        setBindNotice(null);
+        retryBinding(attempt);
+        setPdfFallback(t('Connecting to the selected project…'));
+      } else {
+        setBindNotice(null);
+        setPdfFallback(
+          t(
+            'This file did not match a file in the selected project. Check the project, save the file and refresh the preview.'
+          )
+        );
+      }
       updateFileLabel();
-      bufferedEvents.length = 0;
+      initialized = true;
+      replayBufferedEvents();
       return;
     }
-    workspaceId = null;
-    setBindingState('unavailable');
-    setBindNotice(
-      init.code === 'unsupported_host'
-        ? t('This workspace cannot run TeXPane locally.')
-        : (init.error ?? t('Open a local project in Orca to use TeXPane.')),
-      'danger'
-    );
-    setPdfFallback(t('Run bin/texpane on the project host and forward its loopback port over SSH.'));
+
+    setPdfFallback(null);
+    setBindingState(init.match);
+    if (init.match === 'unique' && init.path) {
+      currentPath = init.path;
+      setBindNotice(null);
+    } else if (init.match === 'ambiguous') {
+      currentPath = null;
+      const candidates = init.ambiguous.slice(0, 6).join(', ');
+      setBindNotice(
+        [
+          t('Multiple TeX files have identical contents.'),
+          candidates,
+          t('Make their contents distinct and reopen the file.')
+        ]
+          .filter(Boolean)
+          .join(' '),
+        'warning'
+      );
+    }
     updateFileLabel();
     initialized = true;
-    bufferedEvents.length = 0;
-    return;
-  }
+    replayBufferedEvents();
+    if (seq !== initSeq || disposed) return;
 
-  setPdfFallback(null);
-  setBindingState(init.match);
-  if (init.match === 'unique' && init.path) {
-    currentPath = init.path;
-    setBindNotice(null);
-  } else if (init.match === 'ambiguous') {
-    currentPath = null;
-    const candidates = init.ambiguous.slice(0, 6).join(', ');
-    setBindNotice(
-      [
-        t('Multiple TeX files have identical contents.'),
-        candidates,
-        t('Make their contents distinct and reopen the file.')
-      ]
-        .filter(Boolean)
-        .join(' '),
-      'warning'
-    );
-  }
-  updateFileLabel();
-  initialized = true;
-  replayBufferedEvents();
-
-  if (init.path && init.match === 'unique' && init.pendingGoto) {
-    handleGoto(init.pendingGoto);
-  }
-  if (init.match === 'unique' && currentPath && workspaceId) scheduleEditorLocation();
-  if (workspaceId && currentPath) {
-    try {
-      const pending = await request<GotoTarget | null>('texpane.consumeGoto', {
-        workspaceId,
-        path: currentPath
-      });
-      if (seq === initSeq && !disposed && pending) handleGoto(pending);
-    } catch {
-      /* pending goto is best effort */
+    if (init.path && init.match === 'unique' && init.pendingGoto) {
+      handleGoto(init.pendingGoto);
+    }
+    if (init.match === 'unique' && currentPath && workspaceId) scheduleEditorLocation();
+    if (workspaceId && currentPath && currentSelection) {
+      const generation = currentSelection.generation;
+      try {
+        const pending = await request<GotoTarget | null>('texpane.consumeGoto', {
+          workspaceId,
+          generation,
+          path: currentPath
+        });
+        if (seq === initSeq && !disposed && pending) handleGoto(pending);
+      } catch {
+        /* pending goto is best effort */
+      }
+    }
+    void refreshState();
+  } finally {
+    if (bindPendingSeq === seq) {
+      bindPendingSeq = null;
+      if (remoteConnectPending) {
+        remoteConnectPending = false;
+        if (pinnedWorkspaceId && (!remoteConnected || !workspaceId)) {
+          handleRemoteConnected();
+        }
+      }
     }
   }
-  void refreshState();
 }
 
 function handleDocumentReplace(value: string): void {
@@ -719,23 +1060,36 @@ async function runReverseSync(point?: ReadingPosition): Promise<void> {
       ...target
     });
     if (!current()) return;
+    const jumpTarget = res.target;
+    if (jumpTarget && jumpTarget.file !== null && jumpTarget.file !== currentPath && (res.error || !res.opened)) {
+      // The host refused to open another editor tab. Keep the target visible so the
+      // reader can reach it manually instead of losing the SyncTeX result.
+      showToast(
+        t(
+          'Could not open {0}. Open it in Orca and use Go to source to reach line {1}.',
+          jumpTarget.file,
+          jumpTarget.line
+        )
+      );
+      return;
+    }
     if (res.error) {
       showToast(t('Could not open the source file. {0}', res.error));
       return;
     }
-    if (!res.target) {
+    if (!jumpTarget) {
       showToast(t('SyncTeX found no matching source line.'));
       return;
     }
-    if (res.target.file === null || res.target.file === currentPath) {
+    if (jumpTarget.file === null || jumpTarget.file === currentPath) {
       if (pdfOnly) setPdfOnly(false);
-      handleGoto(res.target);
+      handleGoto(jumpTarget);
     } else {
       showToast(
         t(
           'Opened {0} at line {1}. If needed, switch to TeXPane to follow the jump.',
-          res.target.file,
-          res.target.line
+          jumpTarget.file,
+          jumpTarget.line
         )
       );
     }
@@ -748,24 +1102,48 @@ async function runReverseSync(point?: ReadingPosition): Promise<void> {
 
 async function compileProject(): Promise<void> {
   if (!workspaceId) {
-    showToast(t('Connect the editor to a local workspace first.'));
+    showToast(t('Connect the editor to a workspace first.'));
     return;
   }
+  if (!currentSelection || currentSelection.directory === null) {
+    showToast(t('Select a project in the TeXPane sidebar to edit and compile.'));
+    return;
+  }
+  const generation = currentSelection.generation;
+  const ws = workspaceId;
+  const binding = initSeq;
   try {
-    const state = await request<PluginState>('texpane.compile', { workspaceId, origin: 'editor' });
+    const state = await request<PluginState>('texpane.compile', {
+      workspaceId: ws,
+      origin: 'editor',
+      generation
+    });
+    if (disposed || workspaceId !== ws || binding !== initSeq) return;
     if (state) applyState(state);
   } catch (err) {
-    showToast(t('Could not compile. {0}', errorText(err)));
+    if (!disposed && workspaceId === ws && binding === initSeq) {
+      showToast(t('Could not compile. {0}', errorText(err)));
+    }
   }
 }
 
 async function stopProject(): Promise<void> {
-  if (!workspaceId) return;
+  if (!workspaceId || !currentSelection || currentSelection.directory === null) return;
+  const generation = currentSelection.generation;
+  const ws = workspaceId;
+  const binding = initSeq;
   try {
-    const state = await request<PluginState>('texpane.stop', { workspaceId, origin: 'editor' });
+    const state = await request<PluginState>('texpane.stop', {
+      workspaceId: ws,
+      origin: 'editor',
+      generation
+    });
+    if (disposed || workspaceId !== ws || binding !== initSeq) return;
     if (state) applyState(state);
   } catch (err) {
-    showToast(t('Could not stop compilation. {0}', errorText(err)));
+    if (!disposed && workspaceId === ws && binding === initSeq) {
+      showToast(t('Could not stop compilation. {0}', errorText(err)));
+    }
   }
 }
 
@@ -914,6 +1292,7 @@ async function bootstrap(): Promise<void> {
 
   orcaApi.plugin.on('texpane.goto', payload => onScopedEvent('goto', payload));
   orcaApi.plugin.on('texpane.stateChanged', payload => onScopedEvent('state', payload));
+  orcaApi.plugin.on('texpane.remoteChanged', payload => onRemoteChanged(payload));
   orcaApi.on?.('editor.flush', flushEditorToHost);
 
   void syncTypography();
@@ -946,25 +1325,10 @@ async function bootstrap(): Promise<void> {
     return;
   }
   // document.session resolves after Orca has supplied the editor locale.
-  const chinese = isChinese(orcaApi.locale);
+  const chinese = resolveUiLocale(orcaApi.locale) === 'zh-CN';
   t = translator(zhCN, chinese);
   if (chinese) translateShell(document, zhCN);
-  if (pdfContainer) {
-    viewer = new PdfViewer(
-      pdfContainer,
-      {
-        onStatus: handleViewerStatus,
-        onSyncToSource: (page, x, y) => void runReverseSync({ page, x, y })
-      },
-      {
-        locale: orcaApi.locale,
-        assets: pdfAssets,
-        highlightDurationMs: 1500,
-        cMapUrl: null,
-        standardFontDataUrl: null
-      }
-    );
-  }
+  createViewer();
   sessionDoc = doc;
   readOnlyNotice = doc.readOnly;
   editor.setDoc(doc.value, false, true);
@@ -985,21 +1349,36 @@ async function bootstrap(): Promise<void> {
     )
       void refreshState();
   };
-  const onVisibilityChange = () => {
-    renew();
-    if (document.visibilityState === 'visible') {
-      scheduleEditorLocation();
+  const resume = () => {
+    if (document.visibilityState !== 'visible' || disposed || bindPendingSeq !== null) return;
+    if (!workspaceId && pinnedWorkspaceId) {
+      if (isRemoteDisconnected()) void checkConnection();
+      else void bindDocument();
+    } else if (remoteWorkspace) {
+      void refreshState();
     } else {
-      clearLocationTimer();
+      renew();
     }
+    scheduleEditorLocation();
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') resume();
+    else clearLocationTimer();
   };
   const renewal = window.setInterval(renew, 60_000);
+  // Isolated editor frames may miss the sidebar's connect/disconnect event even
+  // while visible. This probe does not touch the remote host or extend its idle time.
+  const connectionCheck = window.setInterval(() => void checkConnection(), 5000);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('focus', resume);
 
   window.addEventListener('beforeunload', () => {
     if (disposed) return;
     disposed = true;
     clearInterval(renewal);
+    clearInterval(connectionCheck);
+    cancelBindRetry();
+    window.removeEventListener('focus', resume);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     if (toastTimer) clearTimeout(toastTimer);
     clearLocationTimer();

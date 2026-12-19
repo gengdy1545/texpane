@@ -1,11 +1,21 @@
 import { assert, mockEditorHost, mockHost, mount, test } from 'orca/testing';
-import * as panel from './src/panel.tsx';
+import * as panel from './dist/panel.mjs';
 import { mergeLatexText } from './src/editor/sync.ts';
 
-test('sidebar offers automatic and pinned roots and scopes configuration changes', async () => {
-  const updates = [];
-  const state = {
-    workspaceId: 'fixture',
+function selection(overrides = {}) {
+  return {
+    directory: '.',
+    projects: ['.'],
+    folders: [],
+    generation: 1,
+    truncated: false,
+    ...overrides
+  };
+}
+
+function baseState(workspaceId = 'ws1', overrides = {}) {
+  return {
+    workspaceId,
     projectName: 'Synthetic',
     mainFile: 'main.tex',
     mainFiles: [{ file: 'main.tex' }],
@@ -13,66 +23,574 @@ test('sidebar offers automatic and pinned roots and scopes configuration changes
     trusted: false,
     config: { main: null, engine: 'pdflatex', compileMode: 'manual' },
     compile: { diagnostics: [], runCount: 0 },
-    effective: { command: [] }
+    effective: { command: [] },
+    selection: selection(),
+    ...overrides
   };
+}
+
+function collectNodes(node, predicate, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectNodes(child, predicate, out);
+    return out;
+  }
+  if (predicate(node)) out.push(node);
+  for (const child of node.children ?? []) collectNodes(child, predicate, out);
+  return out;
+}
+
+function selectNode(view, label) {
+  const matches = collectNodes(view.tree(), node => node.type === 'Select' && node.props?.label === label);
+  assert.equal(matches.length, 1, `expected one Select labelled ${label}`);
+  return matches[0];
+}
+
+async function flush() {
+  for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+async function waitFor(check, timeout = 1200) {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeout) throw new Error('timed out waiting for condition');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+test('a sole root project hides the project picker, offers the sole main file and browsing, and rescans', async () => {
+  const refreshInputs = [];
   const host = mockHost({
     requests: {
-      'texpane.getState': state,
-      'texpane.updateConfig': patch => {
-        updates.push(patch);
-        return { ...state, config: { ...state.config, main: patch.main } };
+      'texpane.getState': baseState(),
+      'texpane.refresh': input => {
+        refreshInputs.push(input);
+        return baseState();
       }
     }
   });
   const view = await mount(panel, { host });
   try {
-    const root = { label: 'Main file' };
-    assert.equal(view.valueOf(root), '@auto');
-    await view.select(root, 'main.tex');
-    await view.select(root, '@auto');
+    assert.equal(view.find({ type: 'Select', label: 'Project' }), null);
+    assert.equal(view.find({ label: 'Workspace' }), null);
+    const main = selectNode(view, 'Main file');
+    assert.equal(main.props.value, 'main.tex');
+    assert.deepEqual(main.props.options, [
+      { value: 'main.tex', label: 'main.tex' },
+      { value: 'browse', label: 'Choose another .tex file…' }
+    ]);
+    assert.equal(view.find({ type: 'Button', text: 'Change' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Other folder…' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Choose folder' }), null);
+    assert.equal(view.findAll({ label: 'Scan again' }).length, 1);
+
+    await view.press({ label: 'Scan again' });
+    assert.deepEqual(refreshInputs, [{ workspaceId: 'ws1' }]);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('multiple main files are disambiguated without duplicates and configuration carries the generation', async () => {
+  const updates = [];
+  const host = mockHost({
+    requests: {
+      'texpane.getState': baseState('ws1', {
+        mainFile: 'paper/main.tex',
+        mainFiles: [
+          { file: 'main.tex' },
+          { file: 'paper/main.tex' },
+          { file: 'main.tex' },
+          { file: 'thesis/main.tex' }
+        ],
+        selection: selection({ generation: 7 })
+      }),
+      'texpane.updateConfig': input => {
+        updates.push(input);
+        return baseState('ws1', {
+          mainFile: input.main ?? 'paper/main.tex',
+          mainFiles: [{ file: 'main.tex' }, { file: 'paper/main.tex' }, { file: 'thesis/main.tex' }],
+          selection: selection({ generation: 7 })
+        });
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    const main = selectNode(view, 'Main file');
+    assert.equal(main.props.value, 'paper/main.tex');
+    assert.deepEqual(main.props.options, [
+      { value: 'main.tex', label: 'main.tex' },
+      { value: 'paper/main.tex', label: 'paper/main.tex' },
+      { value: 'thesis/main.tex', label: 'thesis/main.tex' },
+      { value: 'browse', label: 'Choose another .tex file…' }
+    ]);
+
+    await view.select({ label: 'Main file' }, 'thesis/main.tex');
+    assert.deepEqual(updates, [{ workspaceId: 'ws1', main: 'thesis/main.tex', generation: 7 }]);
+    assert.deepEqual(
+      selectNode(view, 'Main file').props.options.map(option => option.value),
+      ['main.tex', 'paper/main.tex', 'thesis/main.tex', 'browse']
+    );
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('a project without detected mains browses one page at a time and can return to automatic selection', async () => {
+  const scope = { workspaceId: 'ws1', generation: 7 };
+  let state = baseState('ws1', {
+    mainFiles: [],
+    mainFile: null,
+    selection: selection({ generation: 7 })
+  });
+  const pages = [];
+  const updates = [];
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => state,
+      'texpane.listMainFiles': input => {
+        pages.push(input);
+        return input.offset === 0
+          ? { files: ['draft.tex', 'old.tex'], nextOffset: 2 }
+          : { files: ['sub/report.tex'], nextOffset: null };
+      },
+      'texpane.updateConfig': input => {
+        updates.push(input);
+        state = { ...state, mainFile: input.main, config: { ...state.config, main: input.main } };
+        return state;
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  const main = { label: 'Main file' };
+  const tree = { label: 'Project .tex files' };
+  try {
+    assert.deepEqual(pages, []);
+    assert.equal(view.valueOf(main), '');
+    await view.select(main, 'browse');
+    await waitFor(() => view.find(tree));
+    await view.selectItem(tree, 'draft.tex');
+    await view.press({ text: 'Next' });
+    assert.doesNotMatch(JSON.stringify(view.tree()), /draft\.tex/);
+    assert.ok(view.find({ text: 'Use this file' }).disabled);
+    await view.press({ text: 'Previous' });
+    await view.press({ text: 'Next' });
+    assert.deepEqual(
+      pages,
+      [0, 2, 0, 2].map(offset => ({ ...scope, offset }))
+    );
+    await view.expand(tree, 'sub/');
+    await view.selectItem(tree, 'sub/');
+    assert.ok(view.find({ text: 'Use this file' }).disabled);
+    await view.selectItem(tree, 'sub/report.tex');
+    assert.deepEqual(updates, []);
+    await view.press({ text: 'Use this file' });
+    assert.equal(view.find(tree), null);
+    assert.equal(view.valueOf(main), 'sub/report.tex');
+    assert.equal(selectNode(view, 'Main file').props.options.at(-1).label, 'Restore automatic selection');
+    await view.select(main, 'automatic');
     assert.deepEqual(updates, [
-      { workspaceId: 'fixture', main: 'main.tex' },
-      { workspaceId: 'fixture', main: null }
+      { ...scope, main: 'sub/report.tex' },
+      { ...scope, main: null }
+    ]);
+    assert.equal(view.valueOf({ label: 'Enable compilation' }), false);
+    assert.deepEqual(
+      selectNode(view, 'Main file').props.options.map(option => option.value),
+      ['browse']
+    );
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('picker cancellation, project changes and unmount discard late pages', async () => {
+  const pending = [];
+  const updates = [];
+  const state = directory =>
+    baseState('ws1', {
+      selection: selection({ projects: ['a', 'b'], directory, generation: directory === 'a' ? 1 : 2 })
+    });
+  const host = mockHost({
+    requests: {
+      'texpane.getState': state('a'),
+      'texpane.listMainFiles': () => new Promise(resolve => pending.push(resolve)),
+      'texpane.selectProject': () => state('b'),
+      'texpane.updateConfig': input => updates.push(input)
+    }
+  });
+  const view = await mount(panel, { host });
+  const browse = () => view.select({ label: 'Main file' }, 'browse');
+  const late = { files: ['obsolete.tex'], nextOffset: null };
+  const actions = [];
+  try {
+    actions.push(browse());
+    await waitFor(() => pending.length === 1);
+    actions.push(view.press({ text: 'Cancel' }));
+    await flush();
+    actions.push(browse());
+    await waitFor(() => pending.length === 2);
+    pending[0](late);
+    await flush();
+    assert.doesNotMatch(JSON.stringify(view.tree()), /obsolete/);
+    assert.ok(view.find({ label: 'Loading files…' }));
+    actions.push(view.select({ label: 'Project' }, 'b'));
+    await waitFor(() => view.valueOf({ label: 'Project' }) === 'b');
+    pending[1](late);
+    await flush();
+    assert.equal(view.valueOf({ label: 'Project' }), 'b');
+    assert.equal(view.find({ label: 'Project .tex files' }), null);
+    assert.equal(view.find({ label: 'Loading files…' }), null);
+    actions.push(browse());
+    await waitFor(() => pending.length === 3);
+  } finally {
+    const unmount = view.unmount();
+    await flush();
+    pending.forEach(resolve => resolve(late));
+    await unmount;
+    await Promise.all(actions);
+    await flush();
+  }
+  assert.equal(pending.length, 3);
+  assert.deepEqual(updates, []);
+  assert.deepEqual(view.errors, []);
+  assert.deepEqual(view.warnings, []);
+});
+
+test('a stale listing refreshes the generation and drops the old file picker', async () => {
+  let generation = 1;
+  const requests = [];
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => baseState('ws1', { selection: selection({ generation }) }),
+      'texpane.listMainFiles': input => {
+        requests.push(input);
+        if (input.generation === 1) {
+          generation++;
+          throw Object.assign(new Error('old listing'), { code: 'stale_selection' });
+        }
+        return { files: ['new.tex'], nextOffset: null };
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    await view.select({ label: 'Main file' }, 'browse');
+    assert.equal(view.find({ text: 'Cancel' }), null);
+    assert.doesNotMatch(JSON.stringify(view.tree()), /old listing|Could not load project files/);
+    await view.select({ label: 'Main file' }, 'browse');
+    assert.ok(view.find({ label: 'Project .tex files' }));
+    assert.deepEqual(requests, [
+      { workspaceId: 'ws1', generation: 1, offset: 0 },
+      { workspaceId: 'ws1', generation: 2, offset: 0 }
     ]);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
-    view.unmount();
+    await view.unmount();
   }
 });
 
-test('the Orca session merges a concurrent edit before flushing', async () => {
-  const host = mockEditorHost({ text: 'first\nsecond' });
-  const doc = await globalThis.orca.document.session({ merge: mergeLatexText });
+test('main picker rejects non-advancing pages, retries privately and handles an empty project', async () => {
+  let calls = 0;
+  const host = mockHost({
+    requests: {
+      'texpane.getState': baseState(),
+      'texpane.listMainFiles': () => {
+        calls++;
+        if (calls === 1) return { files: ['draft.tex'], nextOffset: 0 };
+        if (calls === 2) throw new Error('/private/path');
+        return { files: [], nextOffset: null };
+      }
+    }
+  });
+  const view = await mount(panel, { host, locale: 'zh-CN' });
   try {
-    doc.change('local\nsecond');
-    host.replace('first\nexternal');
-    await host.flush();
-    assert.equal(host.text, 'local\nexternal');
+    await view.select({ label: '主文件' }, 'browse');
+    assert.ok(view.find({ text: '无法读取项目文件。' }));
+    await view.press({ text: '重试' });
+    assert.doesNotMatch(JSON.stringify(view.tree()), /private/);
+    await view.press({ text: '重试' });
+    assert.ok(view.find({ text: '此项目中未找到 .tex 文件。' }));
+    assert.equal(view.find({ text: '使用此文件' }), null);
+    await view.press({ text: '取消' });
+    assert.equal(view.valueOf({ label: '主文件' }), 'main.tex');
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
   } finally {
-    doc.dispose();
-    host.dispose();
+    await view.unmount();
+  }
+});
+
+test('multiple projects choose a visual relative directory and send the observed generation', async () => {
+  const selections = [];
+  const states = [
+    baseState('ws1', {
+      mainFile: null,
+      mainFiles: [],
+      selection: selection({
+        directory: null,
+        projects: ['papers/paper', 'papers/thesis'],
+        folders: ['.', 'papers'],
+        generation: 3
+      })
+    }),
+    baseState('ws1', {
+      mainFile: 'main.tex',
+      outline: [{ level: 1, title: 'Thesis outline', file: 'main.tex', line: 1 }],
+      selection: selection({
+        directory: 'papers/thesis',
+        projects: ['papers/paper', 'papers/thesis'],
+        folders: ['.', 'papers'],
+        generation: 4
+      })
+    }),
+    baseState('ws1', {
+      mainFile: 'main.tex',
+      outline: [{ level: 1, title: 'Paper outline', file: 'main.tex', line: 1 }],
+      selection: selection({
+        directory: 'papers/paper',
+        projects: ['papers/paper', 'papers/thesis'],
+        folders: ['.', 'papers'],
+        generation: 5
+      })
+    })
+  ];
+  let stateIndex = 0;
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => {
+        const state = states[Math.min(stateIndex, states.length - 1)];
+        stateIndex++;
+        return state;
+      },
+      'texpane.selectProject': async input => {
+        selections.push(input);
+        await flush();
+        return states[Math.min(selections.length, states.length - 1)];
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    assert.equal(view.find({ label: 'Workspace' }), null);
+    let project = selectNode(view, 'Project');
+    assert.equal(project.props.value, '');
+    assert.deepEqual(project.props.options, [
+      { value: 'papers/paper', label: 'papers/paper' },
+      { value: 'papers/thesis', label: 'papers/thesis' }
+    ]);
+    assert.deepEqual(
+      collectNodes(view.tree(), node => node.type === 'Select').map(node => node.props.label),
+      ['Project']
+    );
+
+    await view.select({ label: 'Project' }, 'papers/thesis');
+    await waitFor(() => view.find({ label: 'Outline' }));
+    assert.deepEqual(selections, [{ workspaceId: 'ws1', directory: 'papers/thesis', generation: 3 }]);
+    project = selectNode(view, 'Project');
+    assert.equal(project.props.value, 'papers/thesis');
+    assert.deepEqual(
+      project.props.options.map(option => option.label),
+      ['papers/paper', 'papers/thesis']
+    );
+
+    await view.select({ label: 'Project' }, 'papers/paper');
+    await waitFor(() => view.find({ label: 'Outline' }));
+    assert.deepEqual(selections, [
+      { workspaceId: 'ws1', directory: 'papers/thesis', generation: 3 },
+      { workspaceId: 'ws1', directory: 'papers/paper', generation: 4 }
+    ]);
+    assert.equal(selectNode(view, 'Project').props.value, 'papers/paper');
+    assert.match(JSON.stringify(view.tree()), /Paper outline/);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('a root plus appendix selection offers project choices without an inert folder action', async () => {
+  const host = mockHost({
+    requests: {
+      'texpane.getState': baseState('ws1', {
+        selection: selection({
+          directory: '.',
+          projects: ['.', 'appendix'],
+          folders: [],
+          generation: 2
+        })
+      })
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    const project = selectNode(view, 'Project');
+    assert.equal(project.props.value, '.');
+    assert.deepEqual(project.props.options, [
+      { value: '.', label: 'Workspace root' },
+      { value: 'appendix', label: 'appendix' }
+    ]);
+    assert.equal(view.find({ type: 'Button', text: 'Change' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Other folder…' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Choose folder' }), null);
+    assert.equal(view.findAll({ label: 'Scan again' }).length, 1);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('a single nested project needs no project or folder controls', async () => {
+  for (const folders of [['.'], []]) {
+    const host = mockHost({
+      requests: {
+        'texpane.getState': baseState('ws1', {
+          selection: selection({
+            directory: 'paper',
+            projects: ['paper'],
+            folders,
+            generation: 2
+          })
+        })
+      }
+    });
+    const view = await mount(panel, { host });
+    try {
+      assert.equal(view.find({ type: 'Select', label: 'Project' }), null);
+      assert.equal(view.find({ text: 'paper' }), null);
+      assert.equal(view.find({ type: 'Button', text: 'Change' }), null);
+      assert.equal(view.findAll({ label: 'Scan again' }).length, 1);
+      assert.deepEqual(view.errors, []);
+      assert.deepEqual(view.warnings, []);
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
+test('a manual main file selects its parent and rescans without a folder picker', async () => {
+  const selections = [];
+  const refreshInputs = [];
+  const empty = baseState('ws1', {
+    hasFallbackFiles: true,
+    mainFile: null,
+    mainFiles: [],
+    selection: selection({
+      directory: null,
+      projects: [],
+      folders: ['.', 'drafts'],
+      generation: 4,
+      truncated: true
+    })
+  });
+  const chosen = baseState('ws1', {
+    selection: selection({
+      directory: 'drafts',
+      projects: [],
+      folders: ['.', 'drafts'],
+      generation: 5
+    })
+  });
+  const rescanned = baseState('ws1', {
+    outline: [{ level: 1, title: 'Fresh outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'fresh',
+      projects: ['fresh'],
+      folders: ['.'],
+      generation: 6
+    })
+  });
+  let current = empty;
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => current,
+      'texpane.listMainFiles': { files: ['drafts/main.tex'], nextOffset: null, workspaceRelative: true },
+      'texpane.selectProject': async input => {
+        selections.push(input);
+        await flush();
+        current = chosen;
+        return chosen;
+      },
+      'texpane.refresh': async input => {
+        refreshInputs.push(input);
+        await flush();
+        current = rescanned;
+        return rescanned;
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    assert.ok(view.find({ label: 'No LaTeX project found' }));
+    assert.match(
+      JSON.stringify(view.tree()),
+      /Only part of this workspace was scanned\. Some folders may be missing\./
+    );
+    await view.press({ text: 'Choose main file' });
+    await view.press({ text: 'Cancel' });
+    assert.deepEqual(selections, []);
+    await view.press({ text: 'Choose main file' });
+    await view.selectItem({ label: 'Project .tex files' }, 'drafts/main.tex');
+    await view.press({ text: 'Use this file' });
+    assert.deepEqual(selections, [{ workspaceId: 'ws1', directory: 'drafts', main: 'main.tex', generation: 4 }]);
+    await waitFor(() => view.find({ type: 'Select', label: 'Main file' }));
+    assert.equal(view.find({ type: 'Select', label: 'Project' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Change' }), null);
+    assert.equal(view.valueOf({ label: 'Main file' }), 'main.tex');
+
+    await view.press({ label: 'Scan again' });
+    assert.deepEqual(refreshInputs, [{ workspaceId: 'ws1' }]);
+    await waitFor(() => view.find({ label: 'Outline' }));
+    assert.match(JSON.stringify(view.tree()), /Fresh outline/);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('an empty workspace without folder choices keeps rescan but hides the folder picker action', async () => {
+  const host = mockHost({
+    requests: {
+      'texpane.getState': baseState('ws1', {
+        mainFile: null,
+        mainFiles: [],
+        selection: selection({ directory: null, projects: [], folders: [], generation: 1 })
+      })
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    assert.ok(view.find({ label: 'No LaTeX project found' }));
+    assert.equal(view.find({ type: 'Button', text: 'Choose folder' }), null);
+    assert.equal(view.find({ type: 'Button', text: 'Other folder…' }), null);
+    assert.equal(view.findAll({ label: 'Scan again' }).length, 1);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    await view.unmount();
   }
 });
 
 test('the diagnostic row sends an exact, workspace-scoped diagnostic location', async () => {
   const calls = [];
-  const state = {
-    workspaceId: 'synthetic',
-    projectName: 'Example',
-    mainFile: 'main.tex',
-    mainFiles: [{ file: 'main.tex' }],
-    outline: [],
+  const state = baseState('synthetic', {
     trusted: true,
-    config: { main: null, engine: 'pdflatex', compileMode: 'manual' },
     compile: {
       status: 'error',
       errorSummary: 'Failure',
       runCount: 1,
       diagnostics: [{ severity: 'error', message: 'Failure', file: 'main.tex', line: 5 }]
-    },
-    effective: { command: [] }
-  };
+    }
+  });
   const host = mockHost({
     requests: {
       'texpane.getState': state,
@@ -90,68 +608,8 @@ test('the diagnostic row sends an exact, workspace-scoped diagnostic location', 
     assert.equal(view.valueOf(group), false);
     await view.toggle(group);
     await view.press({ type: 'ListItem' });
-    assert.deepEqual(calls, [{ workspaceId: 'synthetic', file: 'main.tex', line: 5, column: null }]);
-    assert.deepEqual(view.errors, []);
-    assert.deepEqual(view.warnings, []);
-  } finally {
-    view.unmount();
-  }
-});
-
-test('one project switch controls compilation, with manual start and stop in the header', async () => {
-  const calls = [];
-  let state = {
-    workspaceId: 'example',
-    projectName: 'Hidden project name',
-    mainFile: 'paper/main.tex',
-    mainFiles: [{ file: 'paper/main.tex', title: 'Hidden paper title' }],
-    outline: [],
-    trusted: false,
-    config: { main: 'paper/main.tex', engine: 'pdflatex', compileMode: 'on-save' },
-    compile: { diagnostics: [], runCount: 0 }
-  };
-  const host = mockHost({
-    requests: {
-      'texpane.getState': () => state,
-      'texpane.updateConfig': patch => {
-        calls.push(patch);
-        state = { ...state, trusted: patch.trusted ?? state.trusted, config: { ...state.config, ...patch } };
-        return state;
-      },
-      'texpane.compile': input => {
-        calls.push(['compile', input]);
-        return { ...state, compile: { ...state.compile, running: true } };
-      },
-      'texpane.stop': input => {
-        calls.push(['stop', input]);
-        return state;
-      }
-    }
-  });
-  const view = await mount(panel, { host });
-  try {
-    assert.equal(view.findAll({ type: 'Switch' }).length, 1);
-    assert.equal(view.findAll({ type: 'Select' }).length, 3);
-    assert.equal(view.findAll({ type: 'Collapsible' }).length, 3);
-    assert.equal(view.find({ type: 'Tree' }), null);
-    assert.equal(view.find({ type: 'Button' }), null);
-    assert.doesNotMatch(JSON.stringify(view.tree()), /Hidden/);
-    await view.toggle({ label: 'Enable compilation' });
-    assert.equal(view.valueOf({ label: 'Enable compilation' }), true);
-    assert.equal(view.find({ type: 'IconButton' }), null);
-    await view.select({ label: 'Engine' }, 'xelatex');
-    await view.select({ label: 'When to compile' }, 'manual');
-    await view.press({ label: 'Compile' });
-    await view.press({ label: 'Stop compilation' });
-    await view.toggle({ label: 'Enable compilation' });
-    assert.equal(view.find({ type: 'IconButton' }), null);
     assert.deepEqual(calls, [
-      { workspaceId: 'example', trusted: true },
-      { workspaceId: 'example', engine: 'xelatex' },
-      { workspaceId: 'example', compileMode: 'manual' },
-      ['compile', { workspaceId: 'example' }],
-      ['stop', { workspaceId: 'example' }],
-      { workspaceId: 'example', trusted: false }
+      { workspaceId: 'synthetic', generation: 1, file: 'main.tex', line: 5, column: null }
     ]);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -160,21 +618,93 @@ test('one project switch controls compilation, with manual start and stop in the
   }
 });
 
-test('outline follows the active file and only navigates on a user action', async () => {
+test('one project switch controls compilation, with manual start and stop beside the switch', async () => {
+  const calls = [];
+  let state = baseState('example', {
+    mainFile: 'paper/main.tex',
+    mainFiles: [{ file: 'paper/main.tex', title: 'Hidden paper title' }],
+    config: { main: 'paper/main.tex', engine: 'pdflatex', compileMode: 'on-save' }
+  });
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => state,
+      'texpane.updateConfig': patch => {
+        calls.push(patch);
+        const rest = { ...patch };
+        delete rest.workspaceId;
+        delete rest.generation;
+        state = { ...state, trusted: rest.trusted ?? state.trusted, config: { ...state.config, ...rest } };
+        return state;
+      },
+      'texpane.compile': input => {
+        calls.push(['compile', input]);
+        state = { ...state, compile: { ...state.compile, running: true } };
+        return state;
+      },
+      'texpane.stop': input => {
+        calls.push(['stop', input]);
+        state = { ...state, compile: { ...state.compile, running: false } };
+        return state;
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    assert.equal(view.findAll({ type: 'Switch' }).length, 1);
+    const controls = collectNodes(view.tree(), node => ['Switch', 'Select'].includes(node.type));
+    assert.deepEqual(
+      controls.map(node => node.props.label),
+      ['Enable compilation', 'Main file', 'Engine', 'When to compile']
+    );
+    assert.equal(view.find({ type: 'Grid' }), null);
+    assert.ok(controls.slice(1).every(node => node.props.labelHidden));
+    assert.equal(view.findAll({ type: 'Select' }).length, 3);
+    assert.equal(view.findAll({ type: 'Collapsible' }).length, 3);
+    assert.equal(view.find({ type: 'Tree' }), null);
+    assert.equal(view.find({ type: 'Button' }), null);
+    assert.doesNotMatch(JSON.stringify(view.tree()), /Hidden paper title/);
+    await view.toggle({ label: 'Enable compilation' });
+    assert.equal(view.valueOf({ label: 'Enable compilation' }), true);
+    assert.equal(view.find({ label: 'Compile' }), null);
+    assert.equal(view.find({ label: 'Stop compilation' }), null);
+    await view.select({ label: 'Engine' }, 'xelatex');
+    await view.select({ label: 'When to compile' }, 'manual');
+    assert.ok(view.find({ label: 'Compile' }));
+    await view.press({ label: 'Compile' });
+    assert.ok(view.find({ label: 'Stop compilation' }));
+    await view.press({ label: 'Stop compilation' });
+    assert.ok(view.find({ label: 'Compile' }));
+    await view.toggle({ label: 'Enable compilation' });
+    assert.equal(view.find({ label: 'Compile' }), null);
+    assert.equal(view.find({ label: 'Stop compilation' }), null);
+    assert.deepEqual(calls, [
+      { workspaceId: 'example', trusted: true, generation: 1 },
+      { workspaceId: 'example', engine: 'xelatex', generation: 1 },
+      { workspaceId: 'example', compileMode: 'manual', generation: 1 },
+      ['compile', { workspaceId: 'example', generation: 1 }],
+      ['stop', { workspaceId: 'example', generation: 1 }],
+      { workspaceId: 'example', trusted: false, generation: 1 }
+    ]);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    view.unmount();
+  }
+});
+
+test('outline follows the active file, sends its generation, and ignores stale location events', async () => {
   const jumps = [];
-  const state = {
-    workspaceId: 'example',
+  const state = baseState('example', {
     mainFile: 'main.tex',
     mainFiles: [],
-    trusted: false,
     config: { main: null, engine: 'pdflatex', compileMode: 'on-save' },
-    compile: { diagnostics: [], runCount: 0 },
     editorLocation: { file: 'one.tex', line: 3 },
     outline: [
       { level: 1, title: 'Chapter', file: 'one.tex', line: 3 },
       { level: 2, title: 'Section', file: 'two.tex', line: 9 }
-    ]
-  };
+    ],
+    selection: selection({ generation: 3 })
+  });
   const host = mockHost({
     requests: {
       'texpane.getState': state,
@@ -190,9 +720,11 @@ test('outline follows the active file and only navigates on a user action', asyn
     assert.deepEqual(view.expandedOf(tree), ['0']);
     assert.equal(view.valueOf(tree), '0');
     const location = { file: 'two.tex', line: 10 };
-    await view.post('texpane.editorLocation', { workspaceId: 'other', ...location });
+    await view.post('texpane.editorLocation', { workspaceId: 'other', generation: 3, ...location });
     assert.equal(view.valueOf(tree), '0');
-    await view.post('texpane.editorLocation', { workspaceId: 'example', ...location });
+    await view.post('texpane.editorLocation', { workspaceId: 'example', generation: 2, ...location });
+    assert.equal(view.valueOf(tree), '0');
+    await view.post('texpane.editorLocation', { workspaceId: 'example', generation: 3, ...location });
     assert.equal(view.valueOf(tree), '1');
     await view.collapse(tree, '0');
     assert.deepEqual(view.expandedOf(tree), []);
@@ -201,8 +733,8 @@ test('outline follows the active file and only navigates on a user action', asyn
     await view.selectItem(tree, '0');
     await view.activateItem(tree, '1');
     assert.deepEqual(jumps, [
-      { workspaceId: 'example', file: 'one.tex', line: 3, column: null },
-      { workspaceId: 'example', file: 'two.tex', line: 9, column: null }
+      { workspaceId: 'example', generation: 3, file: 'one.tex', line: 3, column: null },
+      { workspaceId: 'example', generation: 3, file: 'two.tex', line: 9, column: null }
     ]);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -210,18 +742,6 @@ test('outline follows the active file and only navigates on a user action', asyn
     view.unmount();
   }
 });
-
-async function flush() {
-  for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
-}
-
-async function waitFor(check, timeout = 1200) {
-  const start = Date.now();
-  while (!check()) {
-    if (Date.now() - start > timeout) throw new Error('timed out waiting for condition');
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-}
 
 function wordStats(overrides = {}) {
   const empty = {
@@ -278,20 +798,6 @@ function wordReport(overrides = {}) {
   };
 }
 
-function baseState(workspaceId = 'ws1') {
-  return {
-    workspaceId,
-    projectName: 'Synthetic',
-    mainFile: 'main.tex',
-    mainFiles: [{ file: 'main.tex' }],
-    outline: [],
-    trusted: false,
-    config: { main: null, engine: 'pdflatex', compileMode: 'manual' },
-    compile: { diagnostics: [], runCount: 0 },
-    effective: { command: [] }
-  };
-}
-
 test('word count is lazy on first open, filters units, and caches the collapsed summary', async () => {
   const calls = [];
   const host = mockHost({
@@ -302,9 +808,12 @@ test('word count is lazy on first open, filters units, and caches the collapsed 
         return wordReport();
       },
       'texpane.updateConfig': patch => {
-        const rest = baseState();
+        const rest = { ...patch };
         delete rest.workspaceId;
-        return { ...rest, trusted: patch.trusted ?? false, config: { ...rest.config, ...patch } };
+        delete rest.generation;
+        const state = baseState();
+        delete state.workspaceId;
+        return { ...state, trusted: rest.trusted ?? false, config: { ...state.config, ...rest } };
       }
     }
   });
@@ -313,7 +822,7 @@ test('word count is lazy on first open, filters units, and caches the collapsed 
     assert.deepEqual(calls, []);
     const section = { label: 'Word count' };
     await view.toggle(section);
-    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'project' }]);
+    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'project', generation: 1 }]);
     assert.equal(view.find({ label: 'Word count (986 words · 25 chars)' }), null);
     assert.match(JSON.stringify(view.tree()), /English words/);
     assert.match(JSON.stringify(view.tree()), /Chinese characters/);
@@ -324,8 +833,8 @@ test('word count is lazy on first open, filters units, and caches the collapsed 
 
     await view.press({ label: 'Refresh' });
     assert.deepEqual(calls, [
-      { workspaceId: 'ws1', scope: 'project' },
-      { workspaceId: 'ws1', scope: 'project', refresh: true }
+      { workspaceId: 'ws1', scope: 'project', generation: 1 },
+      { workspaceId: 'ws1', scope: 'project', generation: 1, refresh: true }
     ]);
 
     await view.toggle(section);
@@ -379,14 +888,14 @@ test('word count settings configure scope and categories from cached records', a
 
     await view.select({ label: 'Count scope' }, 'file');
     assert.deepEqual(calls, [
-      { workspaceId: 'ws1', scope: 'project' },
-      { workspaceId: 'ws1', scope: 'file' }
+      { workspaceId: 'ws1', scope: 'project', generation: 1 },
+      { workspaceId: 'ws1', scope: 'file', generation: 1 }
     ]);
     assert.equal(view.findAll({ type: 'ListItem' }).length, 0);
     await view.select({ label: 'Count scope' }, 'project');
     assert.equal(view.findAll({ type: 'ListItem' }).length, 2);
     await view.press({ label: 'Introduction' });
-    assert.deepEqual(reveals, [{ workspaceId: 'ws1', file: 'main.tex', line: 10, column: null }]);
+    assert.deepEqual(reveals, [{ workspaceId: 'ws1', generation: 1, file: 'main.tex', line: 10, column: null }]);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
@@ -410,7 +919,7 @@ test('word count guards stale workspace responses and resets on scope changes', 
     await flush();
     assert.deepEqual(
       pending.map(p => p.input),
-      [{ workspaceId: 'wsA', scope: 'project' }]
+      [{ workspaceId: 'wsA', scope: 'project', generation: 1 }]
     );
     pending[0].resolve(wordReport({ stats: wordStats({ words: { body: { en: 1, zh: 2 } } }) }));
     await opening;
@@ -422,8 +931,8 @@ test('word count guards stale workspace responses and resets on scope changes', 
     assert.deepEqual(
       pending.map(p => p.input),
       [
-        { workspaceId: 'wsA', scope: 'project' },
-        { workspaceId: 'wsA', scope: 'file' }
+        { workspaceId: 'wsA', scope: 'project', generation: 1 },
+        { workspaceId: 'wsA', scope: 'file', generation: 1 }
       ]
     );
     pending[1].resolve(wordReport({ stats: wordStats({ words: { body: { en: 3, zh: 4 } } }) }));
@@ -435,7 +944,12 @@ test('word count guards stale workspace responses and resets on scope changes', 
     await view.toggle({ label: 'Word count (3 words · 4 chars)' });
     const refreshing = view.press({ label: 'Refresh' });
     await flush();
-    assert.deepEqual(pending[2].input, { workspaceId: 'wsA', scope: 'file', refresh: true });
+    assert.deepEqual(pending[2].input, {
+      workspaceId: 'wsA',
+      scope: 'file',
+      generation: 1,
+      refresh: true
+    });
     const changing = view.emit('workspace.changed', { context: { workspaceId: 'wsB' } });
     await flush();
     pending[2].resolve(wordReport({ stats: wordStats({ words: { body: { en: 77, zh: 88 } } }) }));
@@ -448,7 +962,7 @@ test('word count guards stale workspace responses and resets on scope changes', 
     assert.ok(view.find({ label: 'Word count' }));
     const openingB = view.toggle({ label: 'Word count' });
     await flush();
-    assert.deepEqual(pending[3].input, { workspaceId: 'wsB', scope: 'file' });
+    assert.deepEqual(pending[3].input, { workspaceId: 'wsB', scope: 'file', generation: 1 });
     pending[3].resolve(wordReport({ stats: wordStats({ words: { body: { en: 7, zh: 8 } } }) }));
     await openingB;
     await view.toggle({ label: 'Word count' });
@@ -476,24 +990,46 @@ test('word count debounces edits and skips hidden panel changes', async () => {
     await view.press({ label: 'Count settings' });
     await view.select({ label: 'Count scope' }, 'selection');
     calls.length = 0;
-    await view.post('texpane.editorLocation', { workspaceId: 'ws1', file: 'main.tex', line: 3 });
+    await view.post('texpane.editorLocation', {
+      workspaceId: 'ws1',
+      generation: 1,
+      file: 'main.tex',
+      line: 3
+    });
     assert.equal(calls.length, 0);
     await waitFor(() => calls.length === 1);
     await view.settled();
-    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'selection' }]);
-    await view.post('texpane.editorLocation', { workspaceId: 'other', file: 'main.tex', line: 4 });
+    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'selection', generation: 1 }]);
+    await view.post('texpane.editorLocation', {
+      workspaceId: 'other',
+      generation: 1,
+      file: 'main.tex',
+      line: 4
+    });
+    await view.post('texpane.editorLocation', {
+      workspaceId: 'ws1',
+      generation: 2,
+      file: 'main.tex',
+      line: 5
+    });
+    await new Promise(resolve => setTimeout(resolve, 420));
     assert.equal(calls.length, 1);
 
     await view.setVisible(false);
     await view.post('texpane.stateChanged', { workspaceId: 'ws1', state: baseState() });
-    await view.post('texpane.editorLocation', { workspaceId: 'ws1', file: 'main.tex', line: 5 });
+    await view.post('texpane.editorLocation', {
+      workspaceId: 'ws1',
+      generation: 1,
+      file: 'main.tex',
+      line: 6
+    });
     await new Promise(resolve => setTimeout(resolve, 420));
     assert.equal(calls.length, 1);
     await view.setVisible(true);
     await view.post('texpane.stateChanged', { workspaceId: 'ws1', state: baseState() });
     await waitFor(() => calls.length === 2);
     await view.settled();
-    assert.deepEqual(calls.at(-1), { workspaceId: 'ws1', scope: 'selection' });
+    assert.deepEqual(calls.at(-1), { workspaceId: 'ws1', scope: 'selection', generation: 1 });
     assert.equal(
       calls.some(call => call.refresh),
       false
@@ -587,10 +1123,247 @@ test('a selection error without a structured code is shown as a failure', async 
   }
 });
 
+test('switching projects clears stale outline and word counts and reloads the new generation', async () => {
+  const wordCalls = [];
+  const pending = [];
+  let current = baseState('ws1', {
+    outline: [{ level: 1, title: 'Alpha outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'paper',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 1
+    })
+  });
+  const next = baseState('ws1', {
+    outline: [{ level: 1, title: 'Beta outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'thesis',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 2
+    })
+  });
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => current,
+      'texpane.wordCount': input => {
+        wordCalls.push(input);
+        return new Promise(resolve => pending.push({ input, resolve }));
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  let opening = null;
+  let posting = null;
+  let paint = null;
+  try {
+    assert.match(JSON.stringify(view.tree()), /Alpha outline/);
+    opening = view.toggle({ label: 'Word count' });
+    await flush();
+    await waitFor(() => pending.length === 1);
+    assert.deepEqual(pending[0].input, { workspaceId: 'ws1', scope: 'project', generation: 1 });
+
+    current = next;
+    posting = view.post('texpane.stateChanged', { workspaceId: 'ws1', state: next });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    paint = view.rerender();
+    await waitFor(() => JSON.stringify(view.tree()).includes('Beta outline'));
+    assert.doesNotMatch(JSON.stringify(view.tree()), /Alpha outline/);
+
+    pending[0].resolve(
+      wordReport({ sections: [{ file: 'main.tex', line: 1, title: 'Old tally', stats: wordStats() }] })
+    );
+    await flush();
+    assert.doesNotMatch(JSON.stringify(view.tree()), /Old tally/);
+
+    await waitFor(() => pending.length === 2, 2500);
+    assert.deepEqual(pending[1].input, { workspaceId: 'ws1', scope: 'project', generation: 2 });
+    pending[1].resolve(
+      wordReport({
+        stats: wordStats({ words: { body: { en: 42, zh: 7 } } }),
+        sections: [{ file: 'main.tex', line: 1, title: 'New tally', stats: wordStats() }]
+      })
+    );
+    await Promise.allSettled([opening, posting, paint]);
+    await view.rerender();
+    await waitFor(() => JSON.stringify(view.tree()).includes('New tally'));
+    const tree = JSON.stringify(view.tree());
+    assert.doesNotMatch(tree, /Old tally/);
+    assert.doesNotMatch(tree, /Alpha outline/);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    for (const entry of pending) entry.resolve(wordReport());
+    await Promise.allSettled([opening, posting, paint].filter(Boolean));
+    await view.unmount();
+  }
+});
+
+test('project switching isolates busy work and ignores late action results from the previous project', async () => {
+  const compileInputs = [];
+  const selectInputs = [];
+  let resolveCompile;
+  let resolveSelect;
+  let current = baseState('ws1', {
+    trusted: true,
+    config: { main: null, engine: 'pdflatex', compileMode: 'manual' },
+    outline: [{ level: 1, title: 'Alpha outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'paper',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 1
+    })
+  });
+  const next = baseState('ws1', {
+    outline: [{ level: 1, title: 'Beta outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'thesis',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 2
+    })
+  });
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => current,
+      'texpane.compile': input => {
+        compileInputs.push(input);
+        return new Promise(resolve => {
+          resolveCompile = resolve;
+        });
+      },
+      'texpane.selectProject': input => {
+        selectInputs.push(input);
+        return new Promise(resolve => {
+          resolveSelect = resolve;
+        });
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  let pressing = null;
+  let posting = null;
+  let choosing = null;
+  let paint = null;
+  try {
+    pressing = view.press({ label: 'Compile' });
+    await waitFor(() => typeof resolveCompile === 'function');
+    assert.deepEqual(compileInputs, [{ workspaceId: 'ws1', generation: 1 }]);
+    assert.equal(view.find({ label: 'Project' }).disabled, true);
+
+    current = next;
+    posting = view.post('texpane.stateChanged', { workspaceId: 'ws1', state: next });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    paint = view.rerender();
+    await waitFor(() => JSON.stringify(view.tree()).includes('Beta outline'));
+    resolveCompile(
+      baseState('ws1', {
+        trusted: true,
+        config: { main: null, engine: 'pdflatex', compileMode: 'manual' },
+        outline: [{ level: 1, title: 'Alpha late outline', file: 'main.tex', line: 1 }],
+        selection: selection({
+          directory: 'paper',
+          projects: ['paper', 'thesis'],
+          folders: ['.'],
+          generation: 1
+        })
+      })
+    );
+    await Promise.allSettled([pressing, posting, paint]);
+    await flush();
+    await view.rerender();
+    const tree = JSON.stringify(view.tree());
+    assert.doesNotMatch(tree, /Alpha late outline/);
+    assert.doesNotMatch(tree, /Alpha outline/);
+    assert.match(tree, /Beta outline/);
+
+    choosing = view.select({ label: 'Project' }, 'paper');
+    await waitFor(() => selectInputs.length === 1);
+    assert.deepEqual(selectInputs, [{ workspaceId: 'ws1', directory: 'paper', generation: 2 }]);
+    assert.equal(view.find({ label: 'Project' }).disabled, true);
+    assert.equal(view.find({ label: 'Scan again' }).disabled, true);
+    current = baseState('ws1', {
+      outline: [{ level: 1, title: 'Paper outline', file: 'main.tex', line: 1 }],
+      selection: selection({
+        directory: 'paper',
+        projects: ['paper', 'thesis'],
+        folders: ['.'],
+        generation: 3
+      })
+    });
+    resolveSelect(current);
+    await choosing;
+    await waitFor(() => view.find({ text: 'Paper outline' }));
+    assert.equal(selectInputs.length, 1);
+    assert.equal(view.find({ label: 'Project' }).disabled, false);
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    if (typeof resolveCompile === 'function') resolveCompile(current);
+    if (typeof resolveSelect === 'function') resolveSelect(current);
+    await Promise.allSettled([pressing, posting, choosing, paint].filter(Boolean));
+    await view.unmount();
+  }
+});
+
+test('a stale selection error refreshes state instead of showing an action failure', async () => {
+  const updateInputs = [];
+  let refreshed = false;
+  let current = baseState('ws1', {
+    outline: [{ level: 1, title: 'Alpha outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'paper',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 1
+    })
+  });
+  const next = baseState('ws1', {
+    outline: [{ level: 1, title: 'Beta outline', file: 'main.tex', line: 1 }],
+    selection: selection({
+      directory: 'thesis',
+      projects: ['paper', 'thesis'],
+      folders: ['.'],
+      generation: 2
+    })
+  });
+  const host = mockHost({
+    requests: {
+      'texpane.getState': () => {
+        if (refreshed) return next;
+        return current;
+      },
+      'texpane.updateConfig': input => {
+        updateInputs.push(input);
+        refreshed = true;
+        throw Object.assign(new Error('Project selection changed. Refresh and try again.'), {
+          code: 'stale_selection'
+        });
+      }
+    }
+  });
+  const view = await mount(panel, { host });
+  try {
+    assert.match(JSON.stringify(view.tree()), /Alpha outline/);
+    await view.toggle({ label: 'Enable compilation' });
+    await waitFor(() => view.find({ text: 'Beta outline' }));
+    assert.deepEqual(updateInputs, [{ workspaceId: 'ws1', trusted: true, generation: 1 }]);
+    const tree = JSON.stringify(view.tree());
+    assert.doesNotMatch(tree, /Action failed/);
+    assert.doesNotMatch(tree, /Alpha outline/);
+    assert.equal(selectNode(view, 'Project').props.value, 'thesis');
+    assert.deepEqual(view.errors, []);
+    assert.deepEqual(view.warnings, []);
+  } finally {
+    view.unmount();
+  }
+});
+
 test('the panel renders in Simplified Chinese when Orca locale is zh-CN', async () => {
   const calls = [];
-  const state = {
-    ...baseState('ws1'),
+  const state = baseState('ws1', {
     trusted: true,
     compile: {
       status: 'error',
@@ -598,7 +1371,7 @@ test('the panel renders in Simplified Chinese when Orca locale is zh-CN', async 
       runCount: 1,
       diagnostics: [{ severity: 'error', message: 'Failure', file: 'main.tex', line: 5 }]
     }
-  };
+  });
   const host = mockHost({
     requests: {
       'texpane.getState': state,
@@ -610,7 +1383,9 @@ test('the panel renders in Simplified Chinese when Orca locale is zh-CN', async 
   });
   const view = await mount(panel, { host, locale: 'zh-CN' });
   try {
-    assert.ok(view.find({ label: '主文件' }));
+    const main = selectNode(view, '主文件');
+    assert.equal(main.props.value, 'main.tex');
+    assert.equal(main.props.options.at(-1).label, '选择其他 .tex 文件…');
     assert.ok(view.find({ label: '编译引擎' }));
     assert.ok(view.find({ label: '编译时机' }));
     assert.ok(view.find({ label: '启用编译' }));
@@ -618,6 +1393,7 @@ test('the panel renders in Simplified Chinese when Orca locale is zh-CN', async 
     assert.ok(view.find({ label: '编译' }));
     assert.ok(view.find({ label: '诊断（1）' }));
     assert.equal(view.find({ label: 'Main file' }), null);
+    assert.equal(view.findAll({ label: '重新扫描' }).length, 1);
     await view.toggle({ label: '字数统计' });
     await view.press({ label: '统计设置' });
     assert.equal(view.valueOf({ label: '正文' }), true);
@@ -632,10 +1408,24 @@ test('the panel renders in Simplified Chinese when Orca locale is zh-CN', async 
     assert.match(text, /表 2/);
     await view.toggle({ label: '字数统计' });
     assert.ok(view.find({ label: '字数统计（986 词 · 25 字）' }));
-    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'project' }]);
+    assert.deepEqual(calls, [{ workspaceId: 'ws1', scope: 'project', generation: 1 }]);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
     view.unmount();
+  }
+});
+
+test('the Orca session merges a concurrent edit before flushing', async () => {
+  const host = mockEditorHost({ text: 'first\nsecond' });
+  const doc = await globalThis.orca.document.session({ merge: mergeLatexText });
+  try {
+    doc.change('local\nsecond');
+    host.replace('first\nexternal');
+    await host.flush();
+    assert.equal(host.text, 'local\nexternal');
+  } finally {
+    doc.dispose();
+    host.dispose();
   }
 });

@@ -9,6 +9,7 @@ import {
   type TextItemLike
 } from './pdf-position.js';
 import { anchoredScrollOffset, clampZoom, fitWidthZoom, pageBoxSize, wheelZoomFactor } from './pdf-zoom.js';
+import { resolveUiLocale } from './locale.js';
 import {
   PageAcquisitionScheduler,
   anchorScrollTop,
@@ -21,7 +22,6 @@ import {
 } from './pdf-layout.js';
 
 export type { ReadingPosition } from './pdf-position.js';
-export type PdfViewerLocale = 'en' | 'zh-CN';
 
 export interface PdfViewerText {
   loading: string;
@@ -44,14 +44,8 @@ const CHINESE_TEXT: PdfViewerText = {
   loadFailed: detail => `PDF 加载失败：${detail}`
 };
 
-/** Only Simplified Chinese locales use Chinese UI; every other locale falls back to English. */
-export function resolvePdfViewerLocale(locale?: string): PdfViewerLocale {
-  const normalized = (locale ?? '').trim().replaceAll('_', '-');
-  return /^zh(?:-(?:CN|SG|Hans(?:-[a-z]{2})?))?$/i.test(normalized) ? 'zh-CN' : 'en';
-}
-
 export function pdfViewerText(locale?: string): PdfViewerText {
-  return resolvePdfViewerLocale(locale) === 'zh-CN' ? CHINESE_TEXT : ENGLISH_TEXT;
+  return resolveUiLocale(locale) === 'zh-CN' ? CHINESE_TEXT : ENGLISH_TEXT;
 }
 
 export interface PdfStatus {

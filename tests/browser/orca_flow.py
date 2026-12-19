@@ -49,6 +49,7 @@ REQUIRED_HANDLERS = {
     "texpane.editorLocation",
     "texpane.wordCount",
     "texpane.getState",
+    "texpane.selectProject",
     "texpane.compile",
     "texpane.pdfChunk",
     "texpane.forwardSync",
@@ -154,10 +155,13 @@ class HostClient:
             raise AssertionError(f"host state failed HTTP {status}: {raw[:300]!r}")
         return json.loads(raw.decode("utf-8"))
 
-    def rpc(self, name: str, input_value=None, timeout_ms: int | None = None):
+    def rpc(self, name: str, input_value=None, timeout_ms: int | None = None, panel: dict | None = None):
         payload: dict = {"name": name, "input": {} if input_value is None else input_value}
         if timeout_ms is not None:
             payload["timeoutMs"] = timeout_ms
+        if panel is not None:
+            payload["panelId"] = panel["id"]
+            payload["panel"] = panel
         status, raw, _ = http_request(f"{self.url}/__orca/rpc", data=payload, timeout=90)
         if status != 200:
             raise AssertionError(f"host rpc {name} HTTP {status}: {raw[:500]!r}")
@@ -166,6 +170,16 @@ class HostClient:
             err = data.get("error") or {}
             raise RuntimeError(f"rpc {name} failed: {err.get('code')}: {err.get('message')}")
         return data.get("output")
+
+    def control(self, payload: dict):
+        status, raw, _ = http_request(f"{self.url}/__orca/control", data=payload, timeout=30)
+        if status != 200:
+            raise AssertionError(f"host control HTTP {status}: {raw[:500]!r}")
+        data = json.loads(raw.decode("utf-8"))
+        if not data.get("ok"):
+            err = data.get("error") or {}
+            raise RuntimeError(f"control failed: {err.get('code')}: {err.get('message')}")
+        return data
 
     def post(self, path: str, payload: dict):
         status, raw, _ = http_request(f"{self.url}{path}", data=payload, timeout=30)
@@ -683,7 +697,12 @@ class Flow:
         update = self.wait_new_rpc("texpane.editorLocation", before, selected, timeout=8)
         if "MAINFORWARDMARKER" in json.dumps(update["inputSummary"]):
             raise AssertionError("the editor sent selected text to the worker")
-        request = {"workspaceId": self.host.state()["workspaceId"], "scope": "selection"}
+        current_state = self.host.rpc("texpane.getState", {})
+        request = {
+            "workspaceId": self.host.state()["workspaceId"],
+            "scope": "selection",
+            "generation": current_state["selection"]["generation"],
+        }
         counted = self.host.rpc("texpane.wordCount", request)
         if counted["stats"]["words"]["body"] != {"en": 9, "zh": 0}:
             raise AssertionError(f"selection was not counted correctly: {counted}")
@@ -1132,9 +1151,16 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
 
     # Project configuration is setup performed through the real worker protocol (the panel
     # normally calls the same handlers). Compilation itself is driven through the editor UI.
+    initial_state = host.rpc("texpane.getState", {})
     configured = host.rpc(
         "texpane.updateConfig",
-        {"trusted": True, "compileMode": "manual", "engine": "pdflatex", "main": "main.tex"},
+        {
+            "trusted": True,
+            "compileMode": "manual",
+            "engine": "pdflatex",
+            "main": "main.tex",
+            "generation": initial_state["selection"]["generation"],
+        },
     )
     if not configured.get("trusted") or configured.get("mainFile") != "main.tex":
         raise AssertionError(f"configuration setup failed: {configured.get('config')}")
@@ -1514,8 +1540,13 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 )
 
                 if (project / "glyphs.tex").is_file():
-                    host.rpc("texpane.updateConfig", {"main": "glyphs.tex", "engine": "xelatex"})
-                    host.rpc("texpane.compile", {})
+                    glyph_before = host.rpc("texpane.getState", {})
+                    glyph_generation = glyph_before["selection"]["generation"]
+                    host.rpc(
+                        "texpane.updateConfig",
+                        {"main": "glyphs.tex", "engine": "xelatex", "generation": glyph_generation},
+                    )
+                    host.rpc("texpane.compile", {"generation": glyph_generation})
                     glyph_state = flow.wait_compiled(previous_rev=rev2, timeout=90)
                     flow.wait_chunks(glyph_state["pdf"]["rev"])
                     target_page.wait_for_function("""() => {

@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { checkRootIdentity } from './root-identity.js';
+import { isSafePathSegment } from './safe-paths.js';
 
 /** Source extensions TeXPane may read, edit and compile. */
 export const ALLOWED_SOURCE_EXTENSIONS: readonly string[] = ['.tex', '.bib', '.sty', '.cls', '.bst'];
@@ -171,7 +173,12 @@ export async function pathExists(p: string): Promise<boolean> {
  * pass through symlinked system directories (`/tmp`, `/var`) or a symlinked checkout; callers
  * must not have to pre-resolve it.
  */
-async function canonicalRoot(root: string): Promise<string> {
+async function canonicalRoot(root: string, pinRoot = false): Promise<string> {
+  if (pinRoot) {
+    const failure = await checkRootIdentity(root, null);
+    if (failure) throw new PathError(failure.code, failure.message);
+    return root;
+  }
   try {
     return await fs.realpath(root);
   } catch {
@@ -219,6 +226,11 @@ export interface ResolveOptions {
   extensions?: readonly string[];
   /** When true, only checks forbidden/traversal rules; used for directories. */
   allowAnyExtension?: boolean;
+  /**
+   * Requires `root` to already be the canonical, non-symlink root directory. Used by scoped
+   * sessions so a replaced project directory can never silently rebind resolved paths.
+   */
+  pinRoot?: boolean;
 }
 
 /**
@@ -235,9 +247,10 @@ export async function resolveAllowedProjectPath(
     mustExist = true,
     forWrite = false,
     extensions = ALLOWED_SOURCE_EXTENSIONS,
-    allowAnyExtension = false
+    allowAnyExtension = false,
+    pinRoot = false
   } = options;
-  const rootReal = await canonicalRoot(root);
+  const rootReal = await canonicalRoot(root, pinRoot);
 
   let rel: string;
   try {
@@ -344,15 +357,20 @@ export async function resolveAllowedProjectPath(
 }
 
 /** Resolves a possibly absolute path reported by an external tool (e.g. SyncTeX). */
-export async function resolveToolReportedPath(
+async function resolveToolReportedPathInternal(
   root: string,
   reported: string,
-  options: { extensions?: readonly string[] } = {}
+  options: { extensions?: readonly string[]; pinRoot?: boolean } = {}
 ): Promise<ResolvedProjectPath | null> {
   if (typeof reported !== 'string' || reported.length === 0 || reported.includes('\0')) return null;
   const extensions = options.extensions ?? ALLOWED_SOURCE_EXTENSIONS;
   try {
-    const rootReal = await canonicalRoot(root);
+    let rootReal: string;
+    try {
+      rootReal = await canonicalRoot(root, options.pinRoot ?? false);
+    } catch {
+      return null;
+    }
     const absInput = path.isAbsolute(reported) ? path.normalize(reported) : path.resolve(rootReal, reported);
     // Canonicalize existing files and, for missing ones, the closest existing ancestor. This
     // handles tools that report paths through a symlinked root alias without weakening escapes.
@@ -367,14 +385,26 @@ export async function resolveToolReportedPath(
   }
 }
 
+/** Resolves a possibly absolute path reported by an external tool (e.g. SyncTeX). */
+export function resolveToolReportedPath(
+  root: string,
+  reported: string,
+  options: { extensions?: readonly string[]; pinRoot?: boolean } = {}
+): Promise<ResolvedProjectPath | null> {
+  return resolveToolReportedPathInternal(root, reported, options);
+}
+
 export interface WalkResult {
   files: string[];
   dirs: string[];
 }
 
 /** Lists allowed source files and directories, skipping forbidden/hidden/symlinked entries. */
-export async function walkProjectFiles(rootRealInput: string): Promise<WalkResult> {
-  const rootReal = await canonicalRoot(rootRealInput);
+export async function walkProjectFiles(
+  rootRealInput: string,
+  options: { pinRoot?: boolean } = {}
+): Promise<WalkResult> {
+  const rootReal = await canonicalRoot(rootRealInput, options.pinRoot ?? false);
   const files: string[] = [];
   const dirs: string[] = [];
   const maxFiles = 5000;
@@ -392,6 +422,7 @@ export async function walkProjectFiles(rootRealInput: string): Promise<WalkResul
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (files.length >= maxFiles) return;
+      if (!isSafePathSegment(entry.name)) continue;
       if (isForbiddenSegment(entry.name)) continue;
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (isForbiddenRelativePath(rel)) continue;

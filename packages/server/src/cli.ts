@@ -5,6 +5,7 @@ import { startTexPaneServer } from './server.js';
 
 interface CliOptions {
   project: string | null;
+  workspace: boolean;
   port: number;
   stateDir: string;
   json: boolean;
@@ -15,6 +16,7 @@ interface CliOptions {
 function parseArgs(argv: string[]): CliOptions {
   const options: CliOptions = {
     project: null,
+    workspace: false,
     port: 0,
     stateDir: process.env.TEXPANE_STATE_DIR || path.join(os.homedir(), '.texpane'),
     json: false,
@@ -53,6 +55,8 @@ function parseArgs(argv: string[]): CliOptions {
       options.stateDir = next();
     } else if (arg.startsWith('--state-dir=')) {
       options.stateDir = arg.slice('--state-dir='.length);
+    } else if (arg === '--workspace') {
+      options.workspace = true;
     } else if (arg === '--json') {
       options.json = true;
     } else if (arg === '--no-watch') {
@@ -74,7 +78,8 @@ Usage
   texpane --project <directory> [options]
 
 Options
-  -p, --project <directory>  LaTeX project root (required)
+  -p, --project <directory>  LaTeX project or workspace root (required)
+      --workspace            Treat --project as a workspace with nested LaTeX projects
       --port <port>          Loopback port (default 0, selected automatically)
       --state-dir <path>     Settings and build output (default ~/.texpane)
       --json                 Print startup data including the session token
@@ -102,6 +107,7 @@ async function main(): Promise<void> {
     started = await startTexPaneServer({
       projectRoot,
       stateDir,
+      workspace: options.workspace,
       port: options.port,
       watch: options.watch
     });

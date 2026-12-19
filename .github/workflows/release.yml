@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Leave blank to build a candidate. To publish, enter the exact version tag (e.g. v0.1.0).'
+        description: 'Leave blank to build a candidate. To publish, enter the exact version tag (e.g. v0.2.0).'
         required: false
         type: string
 
@@ -22,7 +22,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      checksum: ${{ steps.package.outputs.checksum }}
+      plugin_checksum: ${{ steps.package.outputs.plugin_checksum }}
+      server_checksum: ${{ steps.package.outputs.server_checksum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,15 +36,21 @@ jobs:
       - run: bash scripts/ci-orca.sh
       - run: npm run plugin:stage
       - run: node scripts/validate-plugin.mjs --staged
-      - name: Check version and verify the extracted archive
+      - name: Check version and verify the extracted archives
         id: package
         env:
           TAG: ${{ inputs.tag }}
         run: |
           node scripts/prepare-release.mjs "$TAG"
+          node scripts/check-server-package.mjs
           cd dist/release
+          test "$(wc -l < SHA256SUMS)" -eq 2
           sha256sum -c SHA256SUMS
-          echo "checksum=$(cut -d' ' -f1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
+          plugin_checksum="$(awk '$2 ~ /-orca\.zip$/ { print $1 }' SHA256SUMS)"
+          server_checksum="$(awk '$2 ~ /-server\.zip$/ { print $1 }' SHA256SUMS)"
+          test -n "$plugin_checksum" && test -n "$server_checksum"
+          echo "plugin_checksum=$plugin_checksum" >> "$GITHUB_OUTPUT"
+          echo "server_checksum=$server_checksum" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: texpane-candidate-${{ github.sha }}
@@ -60,21 +67,36 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Publish only the verified plugin tree
+      - name: Publish only the verified plugin tree and release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          CHECKSUM: ${{ needs.package.outputs.checksum }}
+          PLUGIN_CHECKSUM: ${{ needs.package.outputs.plugin_checksum }}
+          SERVER_CHECKSUM: ${{ needs.package.outputs.server_checksum }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh run download "$GITHUB_RUN_ID" -n "texpane-candidate-$GITHUB_SHA"
           zip="texpane-${TAG#v}-orca.zip"
-          printf '%s  %s\n' "$CHECKSUM" "$zip" | sha256sum -c -
+          server_zip="texpane-${TAG#v}-server.zip"
+          printf '%s  %s\n' "$PLUGIN_CHECKSUM" "$zip" | sha256sum -c -
+          printf '%s  %s\n' "$SERVER_CHECKSUM" "$server_zip" | sha256sum -c -
+          test "$(wc -l < SHA256SUMS)" -eq 2
           sha256sum -c SHA256SUMS
           unzip -q "$zip" -d plugin
           test "$(jq -r .version plugin/orca-plugin.json)" = "${TAG#v}"
+          unzip -q "$server_zip" -d server-package
+          test -x server-package/server/texpane-server.mjs
+          test -s server-package/web/index.html
+          test -s server-package/web/app.js
+          test -s server-package/web/app.css
+          test -s server-package/web/pdf.worker.min.mjs
+          test -s server-package/web/pdf-assets/cmaps/LICENSE
+          test -s server-package/web/pdf-assets/standard_fonts/LICENSE_FOXIT
+          test -s server-package/web/pdf-assets/standard_fonts/LICENSE_LIBERATION
+          test -s server-package/LICENSE
+          test -s server-package/THIRD_PARTY_NOTICES.txt
           test "$(gh api "repos/$GH_REPO/commits/master" --jq .sha)" = "$GITHUB_SHA"
 
           # Keep the distribution tree off master. Never move an existing tag.
@@ -89,4 +111,4 @@ jobs:
           git -C plugin tag -a "$TAG" -m "TeXPane $TAG from $GITHUB_SHA"
           git -C plugin -c 'credential.helper=!gh auth git-credential' push \
             "https://github.com/$GH_REPO.git" "refs/tags/$TAG"
-          gh release create "$TAG" "$zip" SHA256SUMS --verify-tag --title "TeXPane $TAG" --notes-file NOTES.md
+          gh release create "$TAG" "$zip" "$server_zip" SHA256SUMS --verify-tag --title "TeXPane $TAG" --notes-file NOTES.md

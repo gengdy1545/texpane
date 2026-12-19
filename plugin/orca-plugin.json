@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "texpane",
   "name": "TeXPane",
-  "version": "0.1.0",
-  "description": "Edit LaTeX in Orca with local compilation, side-by-side PDF preview, SyncTeX, diagnostics and bilingual word counts.",
+  "version": "0.2.0",
+  "description": "Edit LaTeX in Orca with local or remote compilation, side-by-side PDF preview, SyncTeX, diagnostics and bilingual word counts.",
   "author": {
     "name": "Dongyang Geng"
   },
@@ -22,6 +22,15 @@
     }
   ],
   "contributes": {
+    "events": [{ "on": "workspace.changed" }, { "on": "workspace.removed" }],
+    "statusBarItems": [
+      {
+        "id": "texpane-ssh",
+        "icon": "plug",
+        "text": "TeXPane",
+        "tooltip": "TeXPane SSH"
+      }
+    ],
     "panels": [
       {
         "id": "texpane-panel",
