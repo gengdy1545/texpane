@@ -130,6 +130,7 @@ export const zhCN = {
   'Enable compilation for this project first.': '项目尚未受信任，请先勾选“允许编译”。',
   'Choose a main document in Build settings.': '未识别到主文件，请在顶部“主文件”下拉框中手动固定。',
   'Save the file or resolve the conflict before navigating to the PDF.': '请先保存文件或解决冲突，再定位 PDF。',
+  'Wait for the PDF to load or refresh the preview.': '请等待 PDF 加载完成或刷新预览。',
   'Compile a PDF before navigating.': '尚无成功编译的 PDF，无法定位。',
   'SyncTeX found no match. Try compiling again.': 'SyncTeX 未找到对应位置，可尝试重新编译后再试。',
   'No source line matches this location.': '未找到与该位置对应的源码行。',

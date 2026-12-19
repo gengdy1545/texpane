@@ -329,6 +329,40 @@ def main() -> int:
             assert not is_dirty()
             shot("00-initial.png")
 
+            # Two independent local projects share one browser cookie jar.
+            other_project = setup_project(work / "second")
+            other_env = {**env, "HOME": str(work / "second")}
+            other_env.pop("TEXPANE_STATE_DIR", None)
+            other = subprocess.Popen(
+                [node, str(server_script), "--project", str(other_project), "--json"],
+                stdout=subprocess.PIPE, stderr=server_log, text=True, env=other_env,
+            )
+            other_page = context.new_page()
+            try:
+                other_info = json.loads(other.stdout.readline())
+                assert Path(other_info["stateDir"]).resolve() == (work / "second/.texpane/browser").resolve()
+                other_page.goto(other_info["launchUrl"], wait_until="domcontentloaded")
+                other_page.wait_for_function("() => document.querySelector('#currentFilePath')?.textContent === 'main.tex'")
+                for tab, folder, label in [(page, project, "A"), (other_page, other_project, "B"), (page, project, "A2")]:
+                    tab.click(".cm-content")
+                    tab.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
+                    tab.keyboard.insert_text("\n% project " + label + "\n")
+                    with tab.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/file")) as saved:
+                        tab.click("#saveBtn")
+                    assert saved.value.status == 200
+                    assert "% project " + label in (folder / "main.tex").read_text(encoding="utf-8")
+                assert "% project B" not in (project / "main.tex").read_text(encoding="utf-8")
+                assert other_page.evaluate("""fetch('/api/logout', {method:'POST', headers:{
+                  'X-TexPane-Request':'1','Content-Type':'application/json'}, body:'{}'}).then(r=>r.status)""") == 200
+                assert other_page.evaluate("fetch('/api/state').then(r=>r.status)") == 401
+                page.reload(wait_until="domcontentloaded")
+                wait_current_file("main.tex", timeout=20000)
+                assert "% project A2" in editor_text()
+            finally:
+                other_page.close()
+                other.terminate()
+                other.wait(timeout=10)
+
             # Fragment login works without any query string, survives reload via the session cookie,
             # and leaves no token in browser history.
             fragment_ctx = browser.new_context(locale="zh-CN", viewport={"width": 1200, "height": 800}, device_scale_factor=1)
@@ -528,7 +562,9 @@ def main() -> int:
             page.wait_for_timeout(200)
             al = active_line()
             assert abs(al["num"] - target_line) <= 2 and "SyncTeX and project settings" in al["text"], (al, target_line)
-            page.click("#forwardSyncBtn")
+            with page.expect_request("**/api/sync/forward") as forward:
+                page.click("#forwardSyncBtn")
+            assert forward.value.post_data_json["rev"] == state["pdf"]["rev"]
             page.wait_for_selector(".pdf-sync-target", timeout=12000)
             page.wait_for_timeout(1100)  # allow smooth scroll to settle
             marker = page.locator(".pdf-sync-target").first
@@ -544,7 +580,20 @@ def main() -> int:
             page.click("#tabFilesBtn")
             page.click('.tree-row[title="main.tex"]')
             wait_current_file("main.tex", timeout=10000)
+            # A completed reverse lookup delivered after the next build must be ignored.
+            arm_gate("POST", "/api/sync/reverse")
             page.mouse.dblclick(marker_x, marker_y)
+            wait_gate_hit()
+            page.evaluate("window.__oldCanvas = document.querySelector('.pdf-page canvas')")
+            page.click("#compileBtn")
+            state = wait_compile_success(previous_rev=state["pdf"]["rev"], main_file="main.tex", engine="pdflatex")
+            wait_pdf_rendered(old_canvas_js=True)
+            release_gate()
+            page.wait_for_timeout(350)
+            assert current_file() == "main.tex", "a stale reverse result switched the editor"
+            with page.expect_request("**/api/sync/reverse") as reverse:
+                page.mouse.dblclick(marker_x, marker_y)
+            assert reverse.value.post_data_json["rev"] == state["pdf"]["rev"]
             wait_current_file(TARGET_SECTION, timeout=12000)
             page.wait_for_timeout(300)
             al = active_line()
@@ -642,6 +691,14 @@ def main() -> int:
             (project / TARGET_SECTION).write_text(external_disk, encoding="utf-8")
             wait_conflict(True)
             assert "conflict" in page.locator("#conflictText").inner_text() or "changed" in page.locator("#conflictText").inner_text()
+            # Isolate editor conflict handling from the precise PDF coordinates.
+            page.route("**/api/sync/reverse", lambda route: route.fulfill(
+                json={"result": {"file": "main.tex", "line": 2, "column": 0}}
+            ), times=1)
+            with page.expect_response("**/api/sync/reverse"):
+                page.locator(".pdf-page canvas").first.dblclick()
+            page.wait_for_function("() => document.querySelector('#toast').textContent.includes('Resolve the conflict')")
+            assert current_file() == TARGET_SECTION and is_dirty() and conflict_visible()
             shot("09-conflict-banner.png")
             arm_gate("GET", TARGET_NAME)
             page.click("#conflictReloadBtn")
@@ -715,9 +772,16 @@ def main() -> int:
             page.wait_for_timeout(200)
 
             prev_rev = state["pdf"]["rev"]
+            editing = current_file()
+            original = (project / editing).read_bytes()
+            page.click(".cm-content")
+            page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
+            page.keyboard.insert_text("% unsaved while switching main\n")
+            wait_dirty(True)
             select_control("#mainSelect", "alt-main.tex")
             wait_state(lambda s: s["mainFile"] == "alt-main.tex" and s["config"]["main"] == "alt-main.tex", timeout=20)
-            wait_current_file("alt-main.tex", timeout=10000)
+            assert current_file() == editing and is_dirty()
+            assert (project / editing).read_bytes() == original
             page.click("#compileBtn")
             state = wait_compile_success(previous_rev=prev_rev, main_file="alt-main.tex", engine="xelatex")
             page.wait_for_timeout(600)

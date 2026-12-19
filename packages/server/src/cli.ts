@@ -18,7 +18,7 @@ function parseArgs(argv: string[]): CliOptions {
     project: null,
     workspace: false,
     port: 0,
-    stateDir: process.env.TEXPANE_STATE_DIR || path.join(os.homedir(), '.texpane'),
+    stateDir: process.env.TEXPANE_STATE_DIR || path.join(os.homedir(), '.texpane', 'browser'),
     json: false,
     watch: true,
     help: false
@@ -81,7 +81,7 @@ Options
   -p, --project <directory>  LaTeX project or workspace root (required)
       --workspace            Treat --project as a workspace with nested LaTeX projects
       --port <port>          Loopback port (default 0, selected automatically)
-      --state-dir <path>     Settings and build output (default ~/.texpane)
+      --state-dir <path>     Settings and build output (default ~/.texpane/browser)
       --json                 Print startup data including the session token
       --no-watch             Disable file watching
   -h, --help                 Show help

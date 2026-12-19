@@ -44,7 +44,6 @@ export interface TexPaneServerInfo {
 }
 
 const MAX_BODY = 6 * 1024 * 1024;
-const COOKIE_NAME = 'texpane_session';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MAX_TEX_CANDIDATES = 64;
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -251,6 +250,11 @@ export class TexPaneServer {
   private selectionChain: Promise<void> = Promise.resolve();
   private readonly token: string;
   private readonly sessions = new Set<string>();
+  // Cookies share a host across ports, but each local process owns its sessions.
+  private get cookieName(): string {
+    return `texpane_session_${this.actualPort}`;
+  }
+
   private readonly sockets = new Set<import('node:net').Socket>();
   private readonly sseClients = new Set<ServerResponse>();
   private actualPort = 0;
@@ -509,7 +513,7 @@ export class TexPaneServer {
 
   private isAuthenticated(req: IncomingMessage): boolean {
     const cookies = parseCookies(req.headers.cookie);
-    const sid = cookies[COOKIE_NAME];
+    const sid = cookies[this.cookieName];
     if (sid && this.sessions.has(sid)) return true;
     const headerToken = req.headers['x-texpane-token'];
     if (typeof headerToken === 'string' && safeEqual(headerToken, this.token)) return true;
@@ -667,20 +671,20 @@ export class TexPaneServer {
         200,
         { ok: true },
         {
-          'Set-Cookie': `${COOKIE_NAME}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`
+          'Set-Cookie': `${this.cookieName}=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`
         }
       );
       return;
     }
     if (pathname === '/api/logout' && method === 'POST') {
       const cookies = parseCookies(req.headers.cookie);
-      const sid = cookies[COOKIE_NAME];
+      const sid = cookies[this.cookieName];
       if (sid) this.sessions.delete(sid);
       json(
         res,
         200,
         { ok: true },
-        { 'Set-Cookie': `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` }
+        { 'Set-Cookie': `${this.cookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` }
       );
       return;
     }

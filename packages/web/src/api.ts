@@ -133,12 +133,17 @@ export class ApiClient {
     return this.request('GET', '/api/log');
   }
 
-  forwardSync(file: string, line: number, column: number): Promise<{ result: SyncForwardResult | null }> {
-    return this.request('POST', '/api/sync/forward', { file, line, column });
+  forwardSync(
+    file: string,
+    line: number,
+    column: number,
+    rev: string
+  ): Promise<{ result: SyncForwardResult | null }> {
+    return this.request('POST', '/api/sync/forward', { file, line, column, rev });
   }
 
-  reverseSync(page: number, x: number, y: number): Promise<{ result: SyncReverseResult | null }> {
-    return this.request('POST', '/api/sync/reverse', { page, x, y });
+  reverseSync(page: number, x: number, y: number, rev: string): Promise<{ result: SyncReverseResult | null }> {
+    return this.request('POST', '/api/sync/reverse', { page, x, y, rev });
   }
 
   setEngine(engine: Engine): Promise<unknown> {

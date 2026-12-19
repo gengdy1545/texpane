@@ -82,9 +82,11 @@ let savedContent = '';
 let currentHash: string | null = null;
 let dirty = false;
 let activeSave: Promise<boolean> | null = null;
-let conflictDisk: { content: string; hash: string } | null = null;
+let conflictHash: string | null = null;
 let conflictDeleted = false;
+let requestedPdfRev: string | null = null;
 let loadedPdfRev: string | null = null;
+let syncSeq = 0;
 let activeOutlineIndex: number | null = null;
 let activeSideTab: 'files' | 'outline' = 'files';
 let bootstrapped = false;
@@ -110,7 +112,7 @@ function clearAutoSave(): void {
 function scheduleAutoSave(): void {
   clearAutoSave();
   if (!state?.trusted || state.config.compileMode !== 'auto') return;
-  if (!dirty || conflictDisk || conflictDeleted) return;
+  if (!dirty || conflictHash || conflictDeleted) return;
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = null;
     if (dirty) void saveCurrent(false);
@@ -118,7 +120,7 @@ function scheduleAutoSave(): void {
 }
 
 function syncAutoSave(): void {
-  if (!state?.trusted || state.config.compileMode !== 'auto' || !dirty || conflictDisk || conflictDeleted) {
+  if (!state?.trusted || state.config.compileMode !== 'auto' || !dirty || conflictHash || conflictDeleted) {
     clearAutoSave();
   } else if (!autoSaveTimer) {
     scheduleAutoSave();
@@ -262,9 +264,7 @@ function initUI(): void {
 
   mainSelect.addEventListener('change', () => {
     const value = mainSelect.value;
-    void updateConfig({ main: value === '' ? null : value }).then(ok => {
-      if (ok && value && value !== currentFile) void openFile(value);
-    });
+    void updateConfig({ main: value === '' ? null : value });
   });
   engineSelect.addEventListener('change', () => void updateConfig({ engine: engineSelect.value }));
   modeSelect.addEventListener('change', () => {
@@ -538,11 +538,11 @@ function applyState(next: ProjectState): void {
     if (initial) void openFile(initial);
   }
 
-  if (next.pdf) {
-    if (loadedPdfRev !== next.pdf.rev) {
-      loadedPdfRev = next.pdf.rev;
-      void viewer.load(`${next.pdf.url}?v=${encodeURIComponent(next.pdf.rev)}`, true);
-    }
+  if (requestedPdfRev !== (next.pdf?.rev ?? null)) {
+    requestedPdfRev = next.pdf?.rev ?? null;
+    loadedPdfRev = null;
+    ++syncSeq;
+    if (next.pdf) void viewer.load(`${next.pdf.url}?v=${encodeURIComponent(next.pdf.rev)}`, true);
   }
 }
 
@@ -797,7 +797,7 @@ function onEditorChange(): void {
     clearAutoSave();
     return;
   }
-  if (conflictDisk || conflictDeleted) return;
+  if (conflictHash || conflictDeleted) return;
   if (state?.trusted && state.config.compileMode === 'auto') scheduleAutoSave();
 }
 
@@ -808,27 +808,33 @@ function updateActiveFileUI(): void {
   if (activeSideTab === 'outline' || state) renderOutline();
 }
 
-async function openFile(path: string, line?: number, column = 0): Promise<void> {
+async function openFile(
+  path: string,
+  line?: number,
+  column = 0,
+  stillCurrent: () => boolean = () => true
+): Promise<boolean> {
   const seq = ++openSeq;
   if (currentFile === path) {
     if (line) editor.gotoLine(line, column, true);
     else editor.focus();
-    return;
+    return true;
   }
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (seq !== openSeq) return;
+    if (seq !== openSeq || !stillCurrent()) return false;
     if (currentFile && dirty) {
-      if (conflictDisk || conflictDeleted) {
+      if (conflictHash || conflictDeleted) {
         showToast(t('Resolve the conflict before switching files.'));
-        return;
+        return false;
       }
       const ok = await saveCurrent(false);
+      if (seq !== openSeq || !stillCurrent()) return false;
       if (!ok) {
         showToast(t('Resolve the conflict before switching files.'));
-        return;
+        return false;
       }
     }
-    if (seq !== openSeq) return;
+    if (seq !== openSeq || !stillCurrent()) return false;
     // User edits typed while a save was in flight leave the buffer dirty; flush once more.
     if (currentFile && editor.getDoc() !== savedContent) continue;
     const fileAtStart = currentFile;
@@ -837,11 +843,11 @@ async function openFile(path: string, line?: number, column = 0): Promise<void> 
     try {
       data = await api.getFile(path);
     } catch (err) {
-      if (seq === openSeq) showToast(t('Could not open the file. {0}', errorMessage(err)));
-      return;
+      if (seq === openSeq && stillCurrent()) showToast(t('Could not open the file. {0}', errorMessage(err)));
+      return false;
     }
-    if (seq !== openSeq) return;
-    if (currentFile !== fileAtStart || fileGeneration !== generationAtStart) return;
+    if (seq !== openSeq || !stillCurrent()) return false;
+    if (currentFile !== fileAtStart || fileGeneration !== generationAtStart) return false;
     if (currentFile && (dirty || editor.getDoc() !== savedContent)) {
       // New edits landed while the target file was loading: save them and re-read instead of
       // replacing the editor under the user.
@@ -853,7 +859,7 @@ async function openFile(path: string, line?: number, column = 0): Promise<void> 
     currentHash = data.hash;
     savedContent = normalizeContent(data.content);
     activeOutlineIndex = null;
-    conflictDisk = null;
+    conflictHash = null;
     conflictDeleted = false;
     hideConflict();
     clearAutoSave();
@@ -870,9 +876,11 @@ async function openFile(path: string, line?: number, column = 0): Promise<void> 
     updateActiveFileUI();
     if (line) editor.gotoLine(line, column, true);
     else editor.focus();
-    return;
+    return true;
   }
-  if (seq === openSeq) showToast(t('The file is still changing. Your edits are preserved in this tab.'));
+  if (seq === openSeq && stillCurrent())
+    showToast(t('The file is still changing. Your edits are preserved in this tab.'));
+  return false;
 }
 
 async function saveCurrent(manual: boolean): Promise<boolean> {
@@ -880,7 +888,7 @@ async function saveCurrent(manual: boolean): Promise<boolean> {
   if (activeSave) {
     const ok = await activeSave;
     if (!ok) return false;
-    if (manual && currentFile && dirty && editor.getDoc() !== savedContent && !conflictDisk && !conflictDeleted) {
+    if (manual && currentFile && dirty && editor.getDoc() !== savedContent && !conflictHash && !conflictDeleted) {
       return saveCurrent(true);
     }
     return ok;
@@ -905,7 +913,7 @@ async function saveCurrent(manual: boolean): Promise<boolean> {
       }
       currentHash = res.file.hash;
       savedContent = normalizeContent(res.file.content);
-      conflictDisk = null;
+      conflictHash = null;
       conflictDeleted = false;
       hideConflict();
       const stillDirty = editor.getDoc() !== savedContent;
@@ -919,8 +927,8 @@ async function saveCurrent(manual: boolean): Promise<boolean> {
       }
       if (err instanceof ApiError && err.status === 409 && err.code === 'conflict') {
         const payload = err.payload as SyncConflictPayload | null;
-        if (payload && typeof payload.currentContent === 'string') {
-          conflictDisk = { content: payload.currentContent, hash: payload.currentHash };
+        if (payload && typeof payload.currentHash === 'string') {
+          conflictHash = payload.currentHash;
         }
         setSaveState(t('Save conflict'), 'error');
         showConflict(t('This file changed on disk. Reload it or overwrite the disk copy with your edits.'));
@@ -940,6 +948,7 @@ async function saveCurrent(manual: boolean): Promise<boolean> {
 }
 
 function showConflict(message: string): void {
+  clearAutoSave();
   conflictText.textContent = message;
   conflictOverwriteBtn.classList.toggle('hidden', conflictDeleted);
   conflictBanner.classList.remove('hidden');
@@ -947,7 +956,7 @@ function showConflict(message: string): void {
 
 function hideConflict(): void {
   conflictBanner.classList.add('hidden');
-  conflictDisk = null;
+  conflictHash = null;
   conflictDeleted = false;
 }
 
@@ -957,21 +966,8 @@ async function conflictReload(): Promise<void> {
   const generationAtStart = fileGeneration;
   const docAtStart = editor.getDoc();
   try {
-    let content: string;
-    let hash: string;
-    if (conflictDisk) {
-      content = conflictDisk.content;
-      hash = conflictDisk.hash;
-    } else {
-      const data = await api.getFile(fileAtStart);
-      if (currentFile !== fileAtStart || fileGeneration !== generationAtStart) return;
-      if (editor.getDoc() !== docAtStart || activeSave) {
-        showToast(t('The document changed during reload. Your edits are preserved.'));
-        return;
-      }
-      content = data.content;
-      hash = data.hash;
-    }
+    // A second external edit may have superseded the original conflict.
+    const { content, hash } = await api.getFile(fileAtStart);
     if (currentFile !== fileAtStart || fileGeneration !== generationAtStart) return;
     if (editor.getDoc() !== docAtStart || activeSave) {
       showToast(t('The document changed during reload. Your edits are preserved.'));
@@ -996,18 +992,25 @@ async function conflictOverwrite(): Promise<void> {
     const ok = await activeSave;
     if (!ok) return;
   }
-  if (currentFile !== fileAtStart || conflictBanner.classList.contains('hidden')) return;
+  if (
+    currentFile !== fileAtStart ||
+    conflictBanner.classList.contains('hidden') ||
+    conflictDeleted ||
+    !conflictHash
+  )
+    return;
+  const expectedHash = conflictHash;
   const generationAtStart = fileGeneration;
   const content = editor.getDoc();
   clearAutoSave();
   setSaveState(t('Saving…'));
   const task = (async (): Promise<boolean> => {
     try {
-      const res = await api.saveFile(fileAtStart, content, null);
+      const res = await api.saveFile(fileAtStart, content, expectedHash);
       if (currentFile !== fileAtStart || fileGeneration !== generationAtStart) return true;
       currentHash = res.file.hash;
       savedContent = normalizeContent(res.file.content);
-      conflictDisk = null;
+      conflictHash = null;
       conflictDeleted = false;
       hideConflict();
       const stillDirty = editor.getDoc() !== savedContent;
@@ -1017,6 +1020,13 @@ async function conflictOverwrite(): Promise<void> {
       return true;
     } catch (err) {
       if (currentFile === fileAtStart && fileGeneration === generationAtStart) {
+        if (err instanceof ApiError && err.code === 'conflict') {
+          const payload = err.payload as SyncConflictPayload | null;
+          if (payload?.currentHash) conflictHash = payload.currentHash;
+          setSaveState(t('Save conflict'), 'error');
+          showConflict(t('This file changed on disk. Reload it or overwrite the disk copy with your edits.'));
+          return false;
+        }
         setSaveState(t('Save failed'), 'error');
         showToast(t('Could not overwrite the file. {0}', errorMessage(err)));
       }
@@ -1055,6 +1065,7 @@ async function handleFileChanged(payload: {
   if (payload.hash === currentHash) return;
   if (dirty || activeSave || editor.getDoc() !== savedContent) {
     conflictDeleted = false;
+    conflictHash = payload.hash;
     showConflict(t('The file changed on disk while you were editing. Reload it or overwrite the disk copy.'));
     return;
   }
@@ -1065,6 +1076,7 @@ async function handleFileChanged(payload: {
     if (data.hash === currentHash) return;
     if (dirty || activeSave || editor.getDoc() !== savedContent) {
       conflictDeleted = false;
+      conflictHash = data.hash;
       showConflict(t('The file changed on disk while you were editing. Reload it or overwrite the disk copy.'));
       return;
     }
@@ -1121,52 +1133,71 @@ async function stopCompile(): Promise<void> {
   }
 }
 
+function beginSync(): { rev: string; current: () => boolean } | null {
+  const rev = loadedPdfRev;
+  if (!rev || rev !== state?.pdf?.rev) {
+    showToast(
+      state?.pdf ? t('Wait for the PDF to load or refresh the preview.') : t('Compile a PDF before navigating.')
+    );
+    return null;
+  }
+  const seq = ++syncSeq;
+  return { rev, current: () => seq === syncSeq && rev === loadedPdfRev && rev === state?.pdf?.rev };
+}
+
 async function forwardSyncFromCursor(): Promise<void> {
   if (!state || !currentFile) return;
+  const generation = fileGeneration;
+  const opening = openSeq;
   if (dirty) {
     const ok = await saveCurrent(false);
-    if (!ok) {
+    if (generation !== fileGeneration || opening !== openSeq) return;
+    if (!ok || dirty) {
       showToast(t('Save the file or resolve the conflict before navigating to the PDF.'));
       return;
     }
   }
-  if (!state.pdf) {
-    showToast(t('Compile a PDF before navigating.'));
-    return;
-  }
+  const sync = beginSync();
+  if (!sync) return;
   const cursor = editor.getCursor();
+  const current = () => sync.current() && generation === fileGeneration && opening === openSeq;
   try {
-    const { result } = await api.forwardSync(currentFile, cursor.line, cursor.column + 1);
+    const { result } = await api.forwardSync(currentFile, cursor.line, cursor.column + 1, sync.rev);
+    if (!current()) return;
     if (!result) {
       showToast(t('SyncTeX found no match. Try compiling again.'));
       return;
     }
-    if (loadedPdfRev !== state.pdf.rev) {
-      loadedPdfRev = state.pdf.rev;
-      await viewer.load(`${state.pdf.url}?v=${encodeURIComponent(state.pdf.rev)}`, true);
-    }
     viewer.scrollToLocation(result.page, result.x, result.y, result.width, result.height);
     showToast(t('Found on PDF page {0}', result.page));
   } catch (err) {
-    showToast(t('Could not locate the PDF position. {0}', errorMessage(err)));
+    if (current()) showToast(t('Could not locate the PDF position. {0}', errorMessage(err)));
   }
 }
 
 async function reverseSync(page: number, x: number, y: number): Promise<void> {
+  const sync = beginSync();
+  if (!sync) return;
+  const opening = openSeq;
   try {
-    const { result } = await api.reverseSync(page, x, y);
+    const { result } = await api.reverseSync(page, x, y, sync.rev);
+    if (!sync.current() || opening !== openSeq) return;
     if (!result) {
       showToast(t('No source line matches this location.'));
       return;
     }
-    await openFile(result.file, result.line, result.column ?? 0);
-    showToast(t('Opened {0} at line {1}', result.file, result.line));
+    const opened = await openFile(result.file, result.line, result.column ?? 0, sync.current);
+    if (opened && sync.current()) showToast(t('Opened {0} at line {1}', result.file, result.line));
   } catch (err) {
-    showToast(t('Could not locate the source. {0}', errorMessage(err)));
+    if (sync.current()) showToast(t('Could not locate the source. {0}', errorMessage(err)));
   }
 }
 
 function onPdfStatus(status: PdfStatus): void {
+  // The viewer suppresses status callbacks from superseded loads. A failed or
+  // refreshing PDF has no usable SyncTeX coordinates.
+  if (loadedPdfRev && status.loading) ++syncSeq;
+  loadedPdfRev = status.loaded && !status.loading && !status.error ? requestedPdfRev : null;
   zoomLabel.textContent = `${Math.round(status.zoom * 100)}%`;
   pageIndicator.textContent = status.loaded ? `${status.page} / ${status.pageCount}` : '- / -';
 }

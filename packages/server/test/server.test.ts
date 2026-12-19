@@ -108,7 +108,7 @@ async function login(): Promise<string> {
   });
   expect(res.status).toBe(200);
   const cookie = res.headers.get('set-cookie') ?? '';
-  expect(cookie).toContain('texpane_session=');
+  expect(cookie).toContain(`texpane_session_${info.port}=`);
   expect(cookie.toLowerCase()).toContain('httponly');
   expect(cookie.toLowerCase()).toContain('samesite=strict');
   return cookie.split(';')[0]!;
@@ -1420,7 +1420,7 @@ describe('launch URL token lifecycle', () => {
     });
     expect(res.status).toBe(200);
     const setCookie = res.headers.get('set-cookie') ?? '';
-    expect(setCookie).toContain('texpane_session=');
+    expect(setCookie).toContain(`texpane_session_${info.port}=`);
     expect(setCookie.toLowerCase()).toContain('httponly');
     expect(setCookie.toLowerCase()).toContain('samesite=strict');
     expect(setCookie).toContain('Path=/');
