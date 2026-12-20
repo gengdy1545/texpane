@@ -4,6 +4,8 @@
 
 [![Latest release](https://img.shields.io/github/v/release/gengdy1545/texpane)](https://github.com/gengdy1545/texpane/releases/latest)
 [![License](https://img.shields.io/github/license/gengdy1545/texpane)](LICENSE)
+[![Install TeXPane in Orca](https://img.shields.io/badge/Orca-Install-0F766E)](https://orca.dev/plugins/gengdy1545/texpane)
+[![Install TeXPane in VS Code](https://img.shields.io/badge/VS%20Code-Install-007ACC)](https://marketplace.visualstudio.com/items?itemName=gengdy1545.texpane)
 
 A lightweight LaTeX extension for **Orca** and **VS Code** with live PDF preview, two-way SyncTeX and remote development support.
 
@@ -25,7 +27,9 @@ A lightweight LaTeX extension for **Orca** and **VS Code** with live PDF preview
 | Editor | Install | Guide |
 | --- | --- | --- |
 | Orca Desktop 1.4.313+ | [Orca Plugin Directory](https://orca.dev/plugins/gengdy1545/texpane) | [Orca guide](docs/user-guide.md) |
-| VS Code 1.150+ | [Install from VSIX](docs/vscode.md#install) | [VS Code guide](docs/vscode.md) |
+| VS Code 1.150+ | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=gengdy1545.texpane) | [VS Code guide](docs/vscode.md) |
+
+For offline installation, download the Orca ZIP or VSIX from [GitHub Releases](https://github.com/gengdy1545/texpane/releases/latest) and [verify the checksum](docs/getting-started.md#verify-a-download).
 
 Install a TeX distribution with `latexmk`, SyncTeX and a LaTeX engine on the machine that holds your project. Enable compilation only for projects you trust.
 
