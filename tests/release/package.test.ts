@@ -1,9 +1,11 @@
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error - release scripts are plain ESM without declaration files.
 const release = await import('../../scripts/release-layout.mjs');
+// @ts-expect-error - release scripts are plain ESM without declaration files.
+const orca = await import('../../scripts/plugin-layout.mjs');
 const { releaseAssets, releaseChanges, releaseChecksums, verifyReleaseChecksums } = release;
 
 const version = '1.2.3';
@@ -22,6 +24,28 @@ describe('release notes and version gate', () => {
     expect(() => releaseChanges(changelog, version, 'v1.2.4')).toThrow(/tag/);
     for (const text of ['# Changes', '## 1.2.3\n', changelog + current]) {
       expect(() => releaseChanges(text, version)).toThrow(/change log/);
+    }
+  });
+});
+
+describe('Orca release identity', () => {
+  it('keeps the repository and plugin ID but leaves the publisher to Orca', async ({ onTestFinished }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'texpane-orca-layout-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    for (const file of orca.files) {
+      const target = path.join(dir, file);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, 'fixture');
+    }
+    const source = JSON.parse(await readFile(path.join(orca.plugin, 'orca-plugin.json'), 'utf8'));
+    expect(source).not.toHaveProperty('publisher');
+    const valid = { ...source, repository: 'https://github.com/gengdy1545/texpane' };
+    const manifest = path.join(dir, 'orca-plugin.json');
+    await writeFile(manifest, JSON.stringify(valid));
+    await expect(orca.verifyLayout(dir)).resolves.toEqual(valid);
+    for (const change of [{ publisher: 'gengdy1545' }, { id: 'other' }, { repository: undefined }]) {
+      await writeFile(manifest, JSON.stringify({ ...valid, ...change }));
+      await expect(orca.verifyLayout(dir)).rejects.toThrow(/release identity/);
     }
   });
 });

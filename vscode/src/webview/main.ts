@@ -1,7 +1,6 @@
 /**
- * VS Code preview webview entry. Bundled as a browser IIFE (`dist/preview.js`) together with the
- * in-process PDF.js worker, CMaps and standard fonts. All PDF bytes arrive from the extension
- * host as bounded, ordered ArrayBuffer chunks; this script never fetches network or local files.
+ * The preview runs PDF.js in-process. The preceding pdf-assets.js supplies CMaps and standard
+ * fonts. All PDF bytes arrive from the extension host as bounded, ordered ArrayBuffer chunks.
  */
 import { PdfViewer, type PdfStatus } from '../../../packages/editor/src/pdf-viewer.js';
 import { pdfAssets } from '../../../packages/editor/src/pdf-offline.js';

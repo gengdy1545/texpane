@@ -67,7 +67,9 @@ Defaults are an auto-detected main file, `pdflatex` and **On save**. **Auto** wa
 - Page indicator, zoom out, zoom level, zoom in and fit to width. Click the zoom level to reset to 100%.
 - **Refresh PDF** reloads the existing PDF at the current position.
 
-Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Click the zoom percentage to restore 100%. The preview is a VS Code webview with a strict Content Security Policy. It makes no network connections and allows no inline scripts, workers or frames. Only the bundled `preview.js` and `preview.css` are loaded. PDF.js, CMaps and standard fonts are bundled in the extension, and the PDF.js worker runs in-process. PDF bytes stream from the extension host in 256 KiB chunks pinned to a revision, and previews are limited to 256 MiB. The webview does not retain hidden context. It reloads when the panel is shown again.
+Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Click the zoom percentage to restore 100%.
+
+The preview works offline. The webview loads `preview.css` and two bundled scripts. `pdf-assets.js` supplies character maps and standard fonts before `preview.js` starts PDF.js with its in-process worker. A strict Content Security Policy blocks network connections, inline scripts, external workers and frames. PDF bytes stream from the extension host in 256 KiB chunks pinned to a revision. Previews are limited to 256 MiB. The webview releases its context when hidden and reloads when shown again.
 
 ### Two-way SyncTeX
 

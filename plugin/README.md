@@ -6,7 +6,9 @@ Edit LaTeX and read the compiled PDF in one tab. The TeXPane sidebar follows you
 
 ## Install
 
-Use Orca Desktop 1.4.313 or later. Install the plugin from a [published version](https://github.com/gengdy1545/texpane/releases) or verify the Orca ZIP, extract it and choose **Add plugin → From a folder**. Select the folder containing `orca-plugin.json` and keep it in place. Review the permissions below before you enable the plugin.
+Use Orca Desktop 1.4.313 or later. Install [TeXPane from the Orca directory](https://orca.dev/plugins/gengdy1545/texpane) or run `orca plugin install gengdy1545/texpane`. Both install as `gengdy1545.texpane`. Review the permissions below before you enable the plugin.
+
+For a [release ZIP](https://github.com/gengdy1545/texpane/releases), verify the checksum, extract it and choose **Add plugin → From a folder**. Select the folder containing `orca-plugin.json` and keep it in place. A fresh folder install uses `local.texpane` and needs separate approval.
 
 Install `latexmk`, `synctex` and pdfLaTeX, XeLaTeX or LuaLaTeX on the machine that holds your project.
 

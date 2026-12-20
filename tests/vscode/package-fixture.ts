@@ -79,6 +79,10 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
     await writeFile(path.join(root, 'vscode', 'README.md'), '# TeXPane\n\nSynthetic VSIX fixture readme.\n');
 
     await mkdir(path.join(root, 'vscode', 'src', 'webview'), { recursive: true });
+    await cp(
+      path.join(repoRoot, 'packages', 'editor', 'src', 'pdf-offline.ts'),
+      path.join(root, 'vscode', 'src', 'webview', 'pdf-offline.ts')
+    );
     await writeFile(
       path.join(root, 'vscode', 'src', 'extension.ts'),
       [
@@ -94,12 +98,8 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
       path.join(root, 'vscode', 'src', 'webview', 'main.ts'),
       [
         "import { getDocument } from 'pdfjs-dist';",
-        "import { WorkerMessageHandler } from 'pdfjs-dist/build/pdf.worker.mjs';",
-        'declare const TEXPANE_PDF_DATA: Record<string, string>;',
-        '(globalThis as unknown as { pdfjsWorker?: { WorkerMessageHandler: unknown } }).pdfjsWorker = {',
-        '  WorkerMessageHandler',
-        '};',
-        "document.body.dataset.assets = Object.keys(TEXPANE_PDF_DATA).sort().join(',');",
+        "import { pdfAssets } from './pdf-offline.js';",
+        'globalThis.assets = pdfAssets;',
         'getDocument({});',
         ''
       ].join('\n')

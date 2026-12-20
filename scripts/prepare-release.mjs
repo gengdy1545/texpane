@@ -20,7 +20,7 @@ const docs = `${repository}/blob/${source}`;
 const notes = [
   changes,
   '## Install',
-  `- **Orca Desktop** · Run \`orca plugin install gengdy1545/texpane@v${version}\` or extract \`${assets.orca}\` and install the folder. Read the [worker permissions](${docs}/SECURITY.md) before enabling it.`,
+  `- **Orca Desktop** · Run \`orca plugin install gengdy1545/texpane@v${version}\` to install \`gengdy1545.texpane\`. Installing the extracted \`${assets.orca}\` folder creates a separate \`local.texpane\` installation. Review the [worker permissions](${docs}/SECURITY.md) before enabling it.`,
   `- **VS Code** · Choose **Extensions: Install from VSIX…** and select \`${assets.vscode}\`. See the [VS Code guide](${docs}/docs/vscode.md) for Remote SSH.`,
   `- **Browser** · Extract \`${assets.server}\` on the project host and follow the [browser guide](${docs}/docs/browser-workspace.md). Orca manages its own [remote service](${docs}/docs/remote-development.md).`,
   '',

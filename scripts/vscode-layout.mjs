@@ -1,4 +1,5 @@
 import { verifyWorkspaceVersions } from './workspace-versions.mjs';
+import { pdfAssetsScript } from './pdfjs-build.mjs';
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,6 +35,7 @@ const editorIcons = ['preview', 'locate-pdf'].map(name => ({
   dark: `icons/${name}-dark.svg`
 }));
 const svgFiles = ['activity.svg', ...editorIcons.flatMap(icon => Object.values(icon))];
+const runtimeFiles = ['dist/extension.cjs', 'dist/pdf-assets.js', 'dist/preview.js', 'dist/preview.css'];
 
 // Explicit allowlist of files staged into the VSIX extension tree. Never ship sources,
 // raw dependencies, native binaries, secrets or generated/source mixtures.
@@ -47,9 +49,7 @@ export const files = [
   'THIRD_PARTY_NOTICES.txt',
   'icon.png',
   ...svgFiles,
-  'dist/extension.cjs',
-  'dist/preview.js',
-  'dist/preview.css'
+  ...runtimeFiles
 ];
 
 // vsce renames Markdown and extensionless LICENSE files inside the VSIX.
@@ -353,7 +353,7 @@ export async function verifyVscodeLayout(dir, { baseRoot = root } = {}) {
   const notices = await readFile(path.join(target, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
   assert(notices.includes('TeXPane third-party notices'), 'Missing third-party notices header');
   assert(notices.includes('pdfjs-dist'), 'Third-party notices must cover PDF.js');
-  for (const built of ['dist/extension.cjs', 'dist/preview.js', 'dist/preview.css']) {
+  for (const built of runtimeFiles) {
     await sameBytes(path.join(target, built), path.join(baseRoot, 'vscode', built), built);
   }
   return manifest;
@@ -446,6 +446,11 @@ export async function verifyVsixLayout(dir, { baseRoot = root, expectedVersion, 
     await sameBytes(path.join(extracted, file), path.join(baseRoot, 'vscode', file), 'VSIX ' + file);
   await sameBytes(path.join(extracted, 'icon.png'), path.join(baseRoot, 'plugin', 'icon.png'), 'VSIX icon');
 
+  // Check the installed data against PDF.js even when verifying a downloaded VSIX without a stage.
+  assert(
+    (await readFile(path.join(extracted, 'dist/pdf-assets.js'), 'utf8')) === (await pdfAssetsScript(baseRoot)),
+    'VSIX offline assets differ from the PDF.js CMaps and standard fonts'
+  );
   if (stageDir) {
     for (const file of files) {
       if (file.endsWith('.md')) continue; // vsce rewrites Markdown links.
@@ -489,10 +494,7 @@ export async function stageVscode({ baseRoot = root, stageDir } = {}) {
     LICENSE: path.join(baseRoot, 'LICENSE'),
     'THIRD_PARTY_NOTICES.txt': path.join(baseRoot, 'vscode', 'dist', 'THIRD_PARTY_NOTICES.txt'),
     'icon.png': path.join(baseRoot, 'plugin', 'icon.png'),
-    ...Object.fromEntries(svgFiles.map(file => [file, path.join(baseRoot, 'vscode', file)])),
-    'dist/extension.cjs': path.join(baseRoot, 'vscode', 'dist', 'extension.cjs'),
-    'dist/preview.js': path.join(baseRoot, 'vscode', 'dist', 'preview.js'),
-    'dist/preview.css': path.join(baseRoot, 'vscode', 'dist', 'preview.css')
+    ...Object.fromEntries([...svgFiles, ...runtimeFiles].map(file => [file, path.join(baseRoot, 'vscode', file)]))
   };
   const manifest = await readJson(source['package.json']);
   await verifyVscodeManifest(manifest, { baseRoot });

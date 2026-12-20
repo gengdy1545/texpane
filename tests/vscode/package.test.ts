@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 // @ts-expect-error - the packaging helpers are plain ESM scripts without declaration files.
 const layout = await import('../../scripts/vscode-layout.mjs');
@@ -190,7 +191,7 @@ describe('VS Code build and official vsce packaging', () => {
     }
   });
 
-  it('builds the CJS host and browser IIFE webview with embedded PDF.js assets', async () => {
+  it('builds the CJS host and browser IIFE without duplicating PDF.js assets', async () => {
     const dist = path.join(fixture.root, 'vscode', 'dist');
     const host = await readFile(path.join(dist, 'extension.cjs'), 'utf8');
     expect(host).toContain('require("vscode")');
@@ -201,8 +202,8 @@ describe('VS Code build and official vsce packaging', () => {
     const preview = await readFile(path.join(dist, 'preview.js'), 'utf8');
     const cmap = Buffer.from('FIXTURE-CMAP-BYTES').toString('base64');
     const font = Buffer.from('FIXTURE-FONT-BYTES').toString('base64');
-    expect(preview).toContain(cmap);
-    expect(preview).toContain(font);
+    expect(preview).not.toContain(cmap);
+    expect(preview).not.toContain(font);
     expect(preview).not.toContain('new Function(');
     expect(preview).toContain('WorkerMessageHandler');
     expect(await readFile(path.join(dist, 'preview.css'), 'utf8')).toBe('body { color: #222; }\n');
@@ -213,6 +214,25 @@ describe('VS Code build and official vsce packaging', () => {
     expect(notices).toContain('Synthetic PDF.js license');
     expect(notices).toContain('Synthetic Foxit font license');
     expect(notices).toContain('disabled dynamic compilation');
+  });
+
+  it('loads CMaps and fonts offline from the two packaged scripts without dynamic code', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
+    const context = createContext({ atob }, { codeGeneration: { strings: false, wasm: false } });
+    for (const file of ['pdf-assets.js', 'preview.js']) {
+      const script = execFileSync('unzip', ['-p', archive, 'extension/dist/' + file], { encoding: 'utf8' });
+      runInContext(script, context, { filename: file });
+    }
+    const cmap = new context.assets.CMapReaderFactory();
+    const font = new context.assets.StandardFontDataFactory();
+    const result = await cmap.fetch({ name: 'Identity-H' });
+    expect(result.isCompressed).toBe(true);
+    expect(Buffer.from(result.cMapData).toString()).toBe('FIXTURE-CMAP-BYTES');
+    expect(Buffer.from(await font.fetch({ filename: 'LiberationSans-Regular.ttf' })).toString()).toBe(
+      'FIXTURE-FONT-BYTES'
+    );
+    await expect(cmap.fetch({ name: '../unknown' })).rejects.toThrow('Unknown PDF.js resource');
+    await expect(font.fetch({ filename: 'constructor' })).rejects.toThrow('Unknown PDF.js resource');
   });
 
   it('rejects a PDF.js build with an unreviewed dynamic-code site', async () => {
@@ -335,6 +355,18 @@ describe('VS Code build and official vsce packaging', () => {
     expect(new Set(modes)).toEqual(new Set(['100644', '100664']));
     // Markdown files are rewritten by vsce in memory; every other staged entry keeps its pinned 0644 mode.
     expect(modes.filter(mode => mode === '100644').length).toBeGreaterThanOrEqual(files.length - 2);
+  });
+
+  it('rejects missing or modified offline resources without relying on the stage', async ({ onTestFinished }) => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
+    const dir = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-assets-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    execFileSync('unzip', ['-q', archive, '-d', dir]);
+    const assets = path.join(dir, 'extension', 'dist', 'pdf-assets.js');
+    await writeFile(assets, 'const TEXPANE_PDF_DATA = {};');
+    await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow(/offline assets/);
+    await unlink(assets);
+    await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow(/allowlist/);
   });
 
   it('rejects an archive with an extra file', async () => {

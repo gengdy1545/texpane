@@ -106,7 +106,7 @@ To exercise the browser workspace on another computer, run the same-port SSH tun
 
 ## VS Code extension checks
 
-Run `npm run package:vscode` and `npm run check:vscode` for a standalone VSIX. The build bundles a CommonJS host, PDF.js webview and offline fonts. The packaging script compares the allowlist, `.vscodeignore`, official `vsce ls` output and extracted archive. It checks identity, localization, documentation, licenses and command icons. The full release check also verifies SHA-256.
+Run `npm run package:vscode` and `npm run check:vscode` for a standalone VSIX. The build bundles a CommonJS host and a PDF.js webview. The webview loads `pdf-assets.js` before `preview.js` using the same per-page nonce. The packaging script compares the allowlist, `.vscodeignore`, official `vsce ls` output and extracted archive. It checks identity, localization, documentation, licenses, command icons and the packaged character maps and fonts against the installed PDF.js version. The full release check also verifies SHA-256.
 
 Install the VSIX in an isolated local profile and in a Remote SSH window. Check Restricted Mode, per-project compilation consent, native source editing, **Open Preview**, compile and stop, diagnostics, **Outline**, word counts and both directions of SyncTeX. Check a second project and confirm its settings stay separate. Test Simplified Chinese text and a temporary XeLaTeX project with Fandol fonts. Check coexistence with LaTeX Workshop. Record desktop results separately from simulated host tests.
 
@@ -123,4 +123,4 @@ Publish the exact verified VSIX separately under the [Marketplace publisher acco
 
 ### Orca plugin directory
 
-Confirm the public repository has the `orca-plugin` topic and the tagged commit has the v2 manifest at its root, matching publisher, repository, version, license, icon, cover and screenshots. Review the [directory requirements](https://orca.dev/plugins/add) and [listing policy](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-listing-policy.md). The GitHub workflow leaves repository topics and directory submission to the maintainer.
+Confirm the public repository has the `orca-plugin` topic and the tagged commit has the v2 manifest at its root with the correct ID, repository, version, license, icon, cover and screenshots. Omit `publisher` from the Orca manifest. Orca derives `gengdy1545.texpane` from the GitHub owner for directory and Git installations. A fresh folder install uses `local.texpane` and requires separate approval. Review the [directory requirements](https://orca.dev/plugins/add) and [listing policy](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-listing-policy.md).

@@ -15,5 +15,6 @@
 !icons/locate-pdf-light.svg
 !icons/locate-pdf-dark.svg
 !dist/extension.cjs
+!dist/pdf-assets.js
 !dist/preview.js
 !dist/preview.css

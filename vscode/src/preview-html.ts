@@ -1,6 +1,6 @@
 /**
- * Builds the strict-CSP HTML document for the VS Code preview webview. Only the bundled preview
- * script and stylesheet are loaded; no workspace data, paths or inline scripts enter the page.
+ * Builds the strict-CSP HTML document for the VS Code preview webview. It loads the bundled
+ * PDF assets, preview script and stylesheet without embedding workspace data or inline scripts.
  */
 import { resolveUiLocale, type UiLocale } from '../../packages/editor/src/locale.js';
 import { previewTranslator } from './preview-i18n.js';
@@ -8,8 +8,10 @@ import { previewTranslator } from './preview-i18n.js';
 export interface PreviewHtmlOptions {
   /** `webview.cspSource` for the current webview. */
   cspSource: string;
-  /** Per-load random nonce for the script and stylesheet elements. */
+  /** Per-load random nonce for both scripts and the stylesheet. */
   nonce: string;
+  /** `webview.asWebviewUri` URL of the offline CMaps and standard fonts. */
+  assetsUri: string;
   /** `webview.asWebviewUri` URL of the bundled `dist/preview.js`. */
   scriptUri: string;
   /** `webview.asWebviewUri` URL of the bundled `dist/preview.css`. */
@@ -174,6 +176,7 @@ export function buildPreviewHtml(options: PreviewHtmlOptions): string {
         ></div>
       </section>
     </main>
+    <script nonce="${nonce}" src="${escapeHtml(options.assetsUri)}"></script>
     <script nonce="${nonce}" src="${scriptUri}"></script>
   </body>
 </html>

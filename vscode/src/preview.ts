@@ -64,6 +64,7 @@ export class TexPanePreview implements vscode.Disposable {
       panel.webview.html = buildPreviewHtml({
         cspSource: panel.webview.cspSource,
         nonce,
+        assetsUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'pdf-assets.js')).toString(),
         scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'preview.js')).toString(),
         styleUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'preview.css')).toString(),
         locale,

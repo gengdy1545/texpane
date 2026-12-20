@@ -79,6 +79,7 @@ describe('preview translator', () => {
     const base = {
       cspSource: 'webview://x',
       nonce: 'nonce12345',
+      assetsUri: 'webview://x/pdf-assets.js',
       scriptUri: 'webview://x/preview.js',
       styleUri: 'webview://x/preview.css'
     };
