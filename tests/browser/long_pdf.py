@@ -169,16 +169,20 @@ def exercise(project: Path, _state: Path, shots: Path, host: HostClient, _meta: 
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
             page.wait_for_timeout(200)
             page.click("#forwardSyncBtn")
-            page.wait_for_selector(".pdf-sync-target", timeout=15000)
-            page.wait_for_timeout(500)
-            synced = wait_settled()
-            synced_alloc = assert_bounded(synced, "after synctex")
-            marker_page = int(page.evaluate(
-                "() => Number(document.querySelector('.pdf-sync-target').closest('.pdf-page').dataset.page)"
+            # The highlight expires independently of rendering. Capture the destination
+            # while it is visible, then check the settled viewport using the page number.
+            marker_page = int(page.locator(".pdf-sync-target:visible").first.evaluate(
+                "marker => Number(marker.closest('.pdf-page').dataset.page)", timeout=15000
             ))
             assert marker_page > 1, marker_page
-            # The SyncTeX target page must be visible and rasterized.
+            synced_alloc = assert_bounded(wait_settled(), "after synctex")
             assert marker_page in [c["page"] for c in synced_alloc], (marker_page, [c["page"] for c in synced_alloc])
+            assert page.locator(f'.pdf-page[data-page="{marker_page}"]').evaluate("""el => {
+              const pageRect = el.getBoundingClientRect();
+              const view = document.querySelector('#pdfContainer').getBoundingClientRect();
+              return pageRect.bottom > view.top && pageRect.top < view.bottom &&
+                     pageRect.right > view.left && pageRect.left < view.right;
+            }"""), f"SyncTeX target page {marker_page} is outside the viewport"
 
             # ---- pointer-anchored pinch / Ctrl+Meta wheel zoom ----
             page.evaluate("""() => {
