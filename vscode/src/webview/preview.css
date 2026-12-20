@@ -10,7 +10,6 @@
   --tp-accent: var(--vscode-focusBorder, #007acc);
   --tp-hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.18));
   --tp-danger: var(--vscode-editorError-foreground, #dc2626);
-  --tp-warn-bg: var(--vscode-editorWarning-background, rgba(245, 158, 11, 0.14));
   --tp-error-bg: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.12));
   --tp-info-bg: color-mix(in srgb, var(--tp-accent) 12%, transparent);
   --tp-pdf-bg: var(--vscode-editorWidget-background, color-mix(in srgb, var(--tp-bg) 86%, var(--tp-fg)));
@@ -87,7 +86,7 @@ body {
 }
 
 .toolbar-end {
-  flex: 0 1 auto;
+  flex: none;
   gap: 4px;
 }
 
@@ -138,7 +137,8 @@ body {
   outline-offset: -1px;
 }
 
-.icon-btn:disabled {
+.icon-btn:disabled,
+.zoom-label:disabled {
   opacity: 0.45;
   cursor: default;
 }
@@ -165,41 +165,62 @@ body {
   white-space: nowrap;
 }
 
-.banner,
+.source-btn,
+.build-btn {
+  gap: 4px;
+}
+
+.source-btn svg {
+  stroke-width: 1.2;
+}
+
+.build-btn {
+  font-weight: 600;
+}
+
+.build-btn:not(.stopping) svg:last-of-type,
+.build-btn.stopping svg:first-of-type {
+  display: none;
+}
+
+.build-btn.stopping svg {
+  color: var(--vscode-debugIcon-stopForeground, var(--tp-danger));
+}
+
 .notice {
   flex: 0 0 auto;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--tp-border);
   color: var(--tp-fg);
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  background: var(--tp-info-bg);
 }
 
-.banner {
-  background: var(--tp-warn-bg);
-}
-
-.banner[data-tone='error'] {
+.notice[data-tone='error'] {
   background: var(--tp-error-bg);
   border-left: 3px solid var(--tp-danger);
 }
 
-.banner[data-tone='info'] {
-  background: var(--tp-info-bg);
+.preview-app:not([data-pdf='loaded']) .notice {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--tp-muted);
+  background: transparent;
+  border: 0;
+  text-align: center;
+  font-size: var(--tp-font-size);
 }
 
-.notice {
-  background: var(--tp-error-bg);
-  border-left: 3px solid var(--tp-danger);
-}
-
-.notice[data-tone='info'] {
-  background: var(--tp-info-bg);
-  border-left-color: var(--tp-accent);
+.preview-app:not([data-pdf='loaded']) .notice[data-tone='error'] {
+  color: var(--tp-danger);
 }
 
 .pdf-pane {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -227,35 +248,9 @@ body {
   box-shadow: inset 0 0 0 2px var(--tp-accent);
 }
 
+/* The host supplies the one state-aware message for this preview. */
 .pdf-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  max-width: 320px;
-  margin: auto;
-  padding: 24px;
-  color: var(--tp-muted);
-  line-height: 1.6;
-  text-align: center;
-}
-
-.pdf-placeholder-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 52px;
-  border: 1.5px solid var(--tp-border);
-  border-radius: 5px;
-  background: var(--tp-panel);
-  color: var(--tp-muted);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.pdf-placeholder-text.error {
-  color: var(--tp-danger);
+  display: none !important;
 }
 
 .pdf-page {
@@ -315,6 +310,10 @@ body.vscode-high-contrast-light .zoom-label:focus-visible {
 
 /* Compact toolbars in narrow panels. */
 @media (max-width: 460px) {
+  .source-btn span {
+    display: none;
+  }
+
   .toolbar {
     min-height: 32px;
     gap: 2px;
@@ -330,7 +329,12 @@ body.vscode-high-contrast-light .zoom-label:focus-visible {
   }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 380px) {
+  .build-btn span,
+  .load-status {
+    display: none;
+  }
+
   .zoom-label {
     min-width: 38px;
     font-size: 11px;
@@ -345,6 +349,12 @@ body.vscode-high-contrast-light .zoom-label:focus-visible {
 
   .page-indicator {
     font-size: 11px;
+  }
+}
+
+@media (max-width: 295px) {
+  .page-indicator {
+    display: none;
   }
 }
 

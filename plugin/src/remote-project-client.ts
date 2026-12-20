@@ -176,10 +176,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   tool_missing: 'A required TeX tool is missing on the remote host.',
   compile_failed: 'The remote compilation failed.',
   conflict: 'The remote file changed.',
-  conflict_busy: 'The remote project is busy; try again.',
   no_project: 'No LaTeX project is selected in the remote workspace.',
   stale_generation: 'The remote workspace selection changed; reload and try again.',
-  workspace_required: 'The remote service does not support workspace project selection.',
   protocol_unsupported: 'The remote TeXPane service does not support the required remote protocol.',
   version_mismatch: 'The remote TeXPane service version is not supported.',
   project_mismatch: 'The remote TeXPane service is serving a different project than the configured workspace.',
@@ -355,7 +353,11 @@ function isWordReport(value: unknown): value is WordReport {
   if (!isWordStats(value.stats) || !Array.isArray(value.sections) || !Array.isArray(value.notices)) {
     return false;
   }
-  if (value.sections.length > 180) return false;
+  if (
+    value.sections.length > 180 ||
+    (value.usesBibliography !== undefined && typeof value.usesBibliography !== 'boolean')
+  )
+    return false;
   if (!value.notices.every(notice => typeof notice === 'string' && notice.length <= 2048)) return false;
   if (
     !value.sections.every(
@@ -369,7 +371,7 @@ function isWordReport(value: unknown): value is WordReport {
   ) {
     return false;
   }
-  return value.texcount === undefined || isFiniteNonNegative(value.texcount);
+  return true;
 }
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -548,8 +550,7 @@ function isPdfInfo(value: unknown): boolean {
     typeof value.builtAt === 'number' &&
     Number.isFinite(value.builtAt) &&
     typeof value.hasSynctex === 'boolean' &&
-    typeof value.stale === 'boolean' &&
-    typeof value.url === 'string'
+    typeof value.stale === 'boolean'
   );
 }
 
@@ -579,6 +580,8 @@ function isProjectState(value: unknown): value is ProjectState {
     (value.pdf === null || isPdfInfo(value.pdf)) &&
     typeof value.updatedAt === 'number' &&
     Number.isFinite(value.updatedAt) &&
+    (value.wordSourceRevision === undefined ||
+      (Number.isSafeInteger(value.wordSourceRevision) && Number(value.wordSourceRevision) >= 0)) &&
     typeof value.watchEnabled === 'boolean' &&
     typeof value.serverVersion === 'string' &&
     (value.selection === undefined || isProjectSelection(value.selection))

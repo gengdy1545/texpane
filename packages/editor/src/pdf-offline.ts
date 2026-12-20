@@ -1,6 +1,5 @@
-// Embedded PDF.js resources and the in-process worker for isolated hosts (Orca editor and VS Code
-// webview). Bundlers replace TEXPANE_PDF_DATA with the CMaps and standard fonts to embed; only
-// requested resources are decoded, never a URL from a PDF.
+// Orca embeds TEXPANE_PDF_DATA at build time. VS Code loads it from pdf-assets.js first.
+// Decode only requested CMaps and standard fonts. Never load a URL from a PDF.
 import { WorkerMessageHandler } from 'pdfjs-dist/build/pdf.worker.mjs';
 
 declare const TEXPANE_PDF_DATA: Record<string, string>;

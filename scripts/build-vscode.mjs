@@ -6,7 +6,7 @@ import { assertNoMachinePaths, assertReleaseInputs } from './build-guard.mjs';
 import { bundledDependencies, thirdPartyNotices } from './notices.mjs';
 import { root } from './vscode-layout.mjs';
 
-import { pdfResources, pdfjsCspPlugin } from './pdfjs-build.mjs';
+import { pdfAssetsScript, pdfjsCspPlugin } from './pdfjs-build.mjs';
 
 export const PDF_CSP_NOTICE =
   'PDF.js modified for the VS Code webview CSP: disabled dynamic compilation and feature probes.';
@@ -44,7 +44,8 @@ export async function buildVscode(options = {}) {
     throw new Error('The VS Code host bundle must keep vscode external');
   }
 
-  const resources = await pdfResources(baseRoot);
+  const assetsOut = path.join(outDir, 'pdf-assets.js');
+  await fs.writeFile(assetsOut, await pdfAssetsScript(baseRoot));
   const previewOut = path.join(outDir, 'preview.js');
   await bundle({
     entryPoints: [path.join(sourceDir, 'webview', 'main.ts')],
@@ -53,18 +54,11 @@ export async function buildVscode(options = {}) {
     platform: 'browser',
     format: 'iife',
     target: ['chrome100', 'firefox100', 'safari16'],
-    define: { TEXPANE_PDF_DATA: JSON.stringify(resources) },
     minify: true,
     sourcemap: false,
     plugins: [pdfjsCspPlugin],
     logLevel: 'warning'
   });
-  const previewSource = await fs.readFile(previewOut, 'utf8');
-  const probe = resources[Object.keys(resources).sort()[0]];
-  if (!previewSource.includes(probe)) {
-    throw new Error('The webview bundle does not embed TEXPANE_PDF_DATA');
-  }
-
   assertReleaseInputs(metafiles, baseRoot);
 
   const stylesheet = path.join(outDir, 'preview.css');
@@ -82,7 +76,7 @@ export async function buildVscode(options = {}) {
   }
   await fs.writeFile(path.join(outDir, 'THIRD_PARTY_NOTICES.txt'), notices);
 
-  await assertNoMachinePaths([hostOut, previewOut, stylesheet], baseRoot);
+  await assertNoMachinePaths([hostOut, assetsOut, previewOut, stylesheet], baseRoot);
   console.log('Built the VS Code extension host and webview in vscode/dist/');
   return { outDir, dependencies, metafiles };
 }

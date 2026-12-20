@@ -6,6 +6,7 @@
 import {
   MAX_PREVIEW_PDF_BYTES,
   PREVIEW_CHUNK_BYTES,
+  buildAction,
   isValidRevision,
   normalizeProjectRelativeFile,
   normalizeSyncColumn,
@@ -18,12 +19,7 @@ import {
   type PreviewViewState,
   type WebviewToHostMessage
 } from './preview-protocol.js';
-import {
-  PreviewChunkError,
-  isPreviewChunkError,
-  streamRevisionChunks,
-  type PreviewChunkFailure
-} from './preview-chunks.js';
+import { isPreviewChunkError, streamRevisionChunks, type PreviewChunkFailure } from './preview-chunks.js';
 import { previewTranslator, type PreviewTranslator } from './preview-i18n.js';
 
 export interface PreviewSessionInfo {
@@ -58,6 +54,8 @@ export interface PreviewReverseHit {
 
 /** Structural subset of the core `ProjectSession` used by the preview host. */
 export interface PreviewSession {
+  compile(): void;
+  stop(): void;
   getPdfInfo(): PreviewSessionInfo | null;
   getState(): PreviewSessionState;
   readRevisionRange(
@@ -192,19 +190,21 @@ export class PreviewController {
     const rel = normalizeProjectRelativeFile(file);
     const normalizedLine = normalizeLine(line);
     const normalizedColumn = normalizeSyncColumn(column);
-    await this.show({ preserveFocus: true });
-    if (this.disposed) return;
+    const showing = this.show({ preserveFocus: true });
+    const panel = this.ui;
+    await showing;
+    if (this.disposed || !panel || panel !== this.ui) return;
+    const token = ++this.syncSeq;
     if (rel === null || normalizedLine === null) {
       this.setNotice('error', this.t('Invalid SyncTeX location.'));
       return;
     }
     const info = this.session.getPdfInfo();
     if (!info || !isValidRevision(info.rev)) {
-      this.setNotice('info', this.t('Compile the project to preview the PDF.'));
+      this.setNotice('info', null);
       return;
     }
     const rev = info.rev;
-    const token = ++this.syncSeq;
     let hit: PreviewForwardHit | null;
     try {
       hit = await this.session.forwardSync(rel, normalizedLine, normalizedColumn);
@@ -239,6 +239,7 @@ export class PreviewController {
     this.setNotice('info', null);
     if (this.webviewReady && this.ui?.visible && this.webviewLoadedRev === rev) {
       const delivered = await this.post({ type: 'highlight', ...highlight });
+      if (this.disposed || token !== this.syncSeq) return;
       if (delivered) {
         this.pendingHighlight = null;
       } else if (!this.disposed) {
@@ -316,6 +317,8 @@ export class PreviewController {
     const ui = this.ui;
     if (!ui) return;
     this.ui = null;
+    this.syncSeq++;
+    this.pendingHighlight = null;
     this.loadToken++;
     const active = this.activeLoad;
     this.activeLoad = null;
@@ -375,6 +378,27 @@ export class PreviewController {
       case 'refresh':
         void this.refresh();
         break;
+      case 'compile':
+      case 'stop':
+        // Only a visible preview can act on its own, already authorized project.
+        if (!this.webviewReady || !this.ui?.visible) return;
+        if (message.type !== buildAction(this.readViewState())) {
+          this.updateState(false);
+          return;
+        }
+        this.setNotice('info', null);
+        try {
+          if (message.type === 'compile') this.session.compile();
+          else this.session.stop();
+        } catch {
+          this.setNotice(
+            'error',
+            message.type === 'compile'
+              ? this.t('Could not start compilation.')
+              : this.t('Could not stop compilation.')
+          );
+        }
+        break;
       case 'reverse-sync':
         void this.handleReverseSync(message);
         break;
@@ -416,7 +440,9 @@ export class PreviewController {
     const pending = this.pendingHighlight;
     if (pending && pending.rev === rev && this.ui?.visible) {
       this.pendingHighlight = null;
+      const token = this.syncSeq;
       void this.post({ type: 'highlight', ...pending }).then(delivered => {
+        if (token !== this.syncSeq) return;
         if (!delivered && !this.disposed && this.pendingHighlight === null && this.webviewLoadedRev === rev) {
           this.pendingHighlight = pending;
         }
@@ -470,6 +496,14 @@ export class PreviewController {
   private updateState(triggerLoad: boolean): PreviewViewState {
     const state = this.readViewState();
     const previousRev = this.lastState?.pdfRev ?? null;
+    if (
+      previousRev !== state.pdfRev ||
+      this.lastState?.trusted !== state.trusted ||
+      this.lastState?.hasMain !== state.hasMain ||
+      buildAction(state) === 'stop'
+    ) {
+      this.setNotice('info', null);
+    }
     this.lastState = state;
     if (previousRev !== state.pdfRev) {
       this.webviewLoadedRev = null;
@@ -604,11 +638,7 @@ export class PreviewController {
     const active = this.activeLoad;
     this.activeLoad = null;
     active?.abort.abort();
-    const state = this.updateState(false);
-    if (state.pdfRev === null) {
-      this.setNotice('info', this.t('The project has no compiled PDF yet.'));
-      return;
-    }
+    this.updateState(false);
     this.setNotice('info', null);
     this.maybeStartLoad(true);
   }
@@ -701,5 +731,3 @@ export class PreviewController {
     }
   }
 }
-
-export { PreviewChunkError, isPreviewChunkError };

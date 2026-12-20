@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 // @ts-expect-error - the packaging helpers are plain ESM scripts without declaration files.
 const layout = await import('../../scripts/vscode-layout.mjs');
@@ -25,6 +26,7 @@ const {
 import { createVscodeFixture, repoRoot, runFixtureScript, type VscodeFixture } from './package-fixture.ts';
 
 const readJson = async (file: string) => JSON.parse(await readFile(file, 'utf8'));
+const { version } = await readJson(path.join(repoRoot, 'package.json'));
 const digest = async (file: string) =>
   createHash('sha256')
     .update(await readFile(file))
@@ -36,15 +38,42 @@ describe('VS Code extension manifest and localization', () => {
     await verifyVscodeManifest(manifest);
     expect(`${manifest.publisher}.${manifest.name}`).toBe('gengdy1545.texpane');
     expect(`${manifest.publisher}.${manifest.name}`).toBe(extensionId);
-    expect(manifest.version).toBe('0.2.0');
+    expect(manifest.version).toBe(version);
     expect(manifest.main).toBe('./dist/extension.cjs');
     expect(manifest.icon).toBe('icon.png');
     expect(manifest.extensionKind).toEqual(['workspace']);
+    expect(manifest.activationEvents).toContain('workspaceContains:**/*.tex');
     expect(manifest.browser).toBeUndefined();
     expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
     expect(manifest.capabilities.virtualWorkspaces.supported).toBe(false);
     expect(manifest.contributes.commands.map((item: { command: string }) => item.command)).toEqual(commandIds);
-    expect(manifest.contributes.views.explorer).toEqual([{ id: 'texpane.outline', name: '%view.outline.name%' }]);
+    expect(manifest.contributes.viewsContainers.activitybar).toEqual([
+      { id: 'texpane', title: 'TeXPane', icon: 'activity.svg' }
+    ]);
+    expect(manifest.contributes.views.texpane.map((view: { id: string }) => view.id)).toEqual([
+      'texpane.project',
+      'texpane.outline',
+      'texpane.wordCountView',
+      'texpane.diagnostics'
+    ]);
+    expect(manifest.contributes.views.explorer).toBeUndefined();
+    const [project, outline] = manifest.contributes.views.texpane;
+    expect(project.initialSize).toBeLessThan(outline.initialSize);
+    const commands = manifest.contributes.commands;
+    for (const [command, name] of [
+      ['texpane.openPreview', 'preview'],
+      ['texpane.forwardSync', 'locate-pdf']
+    ]) {
+      const icon = commands.find((item: { command: string }) => item.command === command).icon;
+      expect(icon).toEqual({ light: `icons/${name}-light.svg`, dark: `icons/${name}-dark.svg` });
+      expect(files).toContain(icon.light);
+      expect(files).toContain(icon.dark);
+    }
+    expect(manifest.contributes.menus['editor/title'][1].when).toContain('resourcePath in texpane.synctexSources');
+    expect(manifest.contributes.menus['editor/title']).toMatchObject([
+      { command: 'texpane.openPreview', group: 'navigation@1' },
+      { command: 'texpane.forwardSync', group: 'navigation@2' }
+    ]);
     for (const forbidden of ['keybindings', 'languages', 'grammars', 'customEditors', 'configurationDefaults']) {
       expect(manifest.contributes[forbidden]).toBeUndefined();
     }
@@ -83,6 +112,11 @@ describe('VS Code extension manifest and localization', () => {
     await mutate(manifest => (manifest.publisher = 'someone-else'));
     await mutate(manifest => (manifest.version = '9.9.9'));
     await mutate(manifest => manifest.contributes.commands.pop());
+    await mutate(manifest => manifest.contributes.views.texpane.pop());
+    await mutate(manifest => (manifest.contributes.menus['editor/title'][0].when = 'true'));
+    await mutate(manifest => (manifest.contributes.viewsContainers.activitybar[0].icon = 'other.svg'));
+    await mutate(manifest => (manifest.contributes.commands[0].icon.dark = 'missing.svg'));
+    await mutate(manifest => manifest.contributes.menus['view/item/context'].pop());
     await mutate(manifest => (manifest.main = './dist/extension.js'));
     await mutate(manifest => (manifest.dependencies = { 'left-pad': '1.0.0' }));
   });
@@ -133,17 +167,31 @@ describe('VS Code build and official vsce packaging', () => {
 
   beforeAll(async () => {
     fixture = await createVscodeFixture();
+    const result = runFixtureScript(fixture, 'package-vscode.mjs');
+    expect(result.status, result.output).toBe(0);
+    firstDigest = await digest(path.join(fixture.root, 'dist', 'release', vsixName(version)));
   });
 
   afterAll(async () => {
     await fixture.cleanup();
   });
 
-  it('builds the CJS host and browser IIFE webview with embedded PDF.js assets', async () => {
-    const result = runFixtureScript(fixture, 'build-vscode.mjs');
-    expect(result.output).toContain('Built the VS Code extension host and webview');
-    expect(result.status).toBe(0);
+  it('ignores Finder metadata while requiring valid, matching package versions', async () => {
+    const manifest = await readJson(path.join(fixture.root, 'vscode', 'package.json'));
+    const options = { baseRoot: fixture.root };
+    await verifyVscodeManifest(manifest, options);
+    const extra = path.join(fixture.root, 'packages', 'extra');
+    await mkdir(extra);
+    try {
+      await expect(verifyVscodeManifest(manifest, options)).rejects.toThrow(/package.json/);
+      await writeFile(path.join(extra, 'package.json'), JSON.stringify({ version: '0.0.0' }));
+      await expect(verifyVscodeManifest(manifest, options)).rejects.toThrow(/Version mismatch in extra/);
+    } finally {
+      await rm(extra, { recursive: true, force: true });
+    }
+  });
 
+  it('builds the CJS host and browser IIFE without duplicating PDF.js assets', async () => {
     const dist = path.join(fixture.root, 'vscode', 'dist');
     const host = await readFile(path.join(dist, 'extension.cjs'), 'utf8');
     expect(host).toContain('require("vscode")');
@@ -154,8 +202,8 @@ describe('VS Code build and official vsce packaging', () => {
     const preview = await readFile(path.join(dist, 'preview.js'), 'utf8');
     const cmap = Buffer.from('FIXTURE-CMAP-BYTES').toString('base64');
     const font = Buffer.from('FIXTURE-FONT-BYTES').toString('base64');
-    expect(preview).toContain(cmap);
-    expect(preview).toContain(font);
+    expect(preview).not.toContain(cmap);
+    expect(preview).not.toContain(font);
     expect(preview).not.toContain('new Function(');
     expect(preview).toContain('WorkerMessageHandler');
     expect(await readFile(path.join(dist, 'preview.css'), 'utf8')).toBe('body { color: #222; }\n');
@@ -166,6 +214,25 @@ describe('VS Code build and official vsce packaging', () => {
     expect(notices).toContain('Synthetic PDF.js license');
     expect(notices).toContain('Synthetic Foxit font license');
     expect(notices).toContain('disabled dynamic compilation');
+  });
+
+  it('loads CMaps and fonts offline from the two packaged scripts without dynamic code', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
+    const context = createContext({ atob }, { codeGeneration: { strings: false, wasm: false } });
+    for (const file of ['pdf-assets.js', 'preview.js']) {
+      const script = execFileSync('unzip', ['-p', archive, 'extension/dist/' + file], { encoding: 'utf8' });
+      runInContext(script, context, { filename: file });
+    }
+    const cmap = new context.assets.CMapReaderFactory();
+    const font = new context.assets.StandardFontDataFactory();
+    const result = await cmap.fetch({ name: 'Identity-H' });
+    expect(result.isCompressed).toBe(true);
+    expect(Buffer.from(result.cMapData).toString()).toBe('FIXTURE-CMAP-BYTES');
+    expect(Buffer.from(await font.fetch({ filename: 'LiberationSans-Regular.ttf' })).toString()).toBe(
+      'FIXTURE-FONT-BYTES'
+    );
+    await expect(cmap.fetch({ name: '../unknown' })).rejects.toThrow('Unknown PDF.js resource');
+    await expect(font.fetch({ filename: 'constructor' })).rejects.toThrow('Unknown PDF.js resource');
   });
 
   it('rejects a PDF.js build with an unreviewed dynamic-code site', async () => {
@@ -207,15 +274,11 @@ describe('VS Code build and official vsce packaging', () => {
   });
 
   it('packages the allowlisted VSIX with official vsce and verifies the archive', async () => {
-    const result = runFixtureScript(fixture, 'package-vscode.mjs', ['--built']);
-    expect(result.status, result.output).toBe(0);
-    expect(result.output).toContain('Packaged TeXPane 0.2.0 VSIX');
-    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
     expect((await stat(archive)).isFile()).toBe(true);
-    firstDigest = await digest(archive);
 
-    const info = await verifyVsixArchive(archive, { baseRoot: fixture.root, expectedVersion: '0.2.0' });
-    expect(info.version).toBe('0.2.0');
+    const info = await verifyVsixArchive(archive, { baseRoot: fixture.root, expectedVersion: version });
+    expect(info.version).toBe(version);
     const entries = execFileSync('unzip', ['-Z1', archive], { encoding: 'utf8' })
       .split(/\r?\n/)
       .filter(Boolean)
@@ -230,11 +293,11 @@ describe('VS Code build and official vsce packaging', () => {
 
     const check = runFixtureScript(fixture, 'check-vscode-package.mjs');
     expect(check.status).toBe(0);
-    expect(check.output).toContain('VS Code extension package check passed: gengdy1545.texpane 0.2.0');
+    expect(check.output).toContain(`VS Code extension package check passed: gengdy1545.texpane ${version}`);
   });
 
-  it('writes no machine paths into the archive and verifies SHA256SUMS when present', async () => {
-    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+  it('writes no machine paths into the archive', async () => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
     const unpacked = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-test-'));
     try {
       execFileSync('unzip', ['-q', archive, '-d', unpacked]);
@@ -248,28 +311,10 @@ describe('VS Code build and official vsce packaging', () => {
     } finally {
       await rm(unpacked, { recursive: true, force: true });
     }
-    const sumsFile = path.join(fixture.root, 'dist', 'release', 'SHA256SUMS');
-    const staleSums = `${'0'.repeat(64)}  ${vsixName('0.2.0')}\n`;
-    await writeFile(sumsFile, staleSums);
-    // Standalone packaging beside an older release's sums must stay reliable and leave them intact.
-    const stale = runFixtureScript(fixture, 'check-vscode-package.mjs');
-    expect(stale.status, stale.output).toBe(0);
-    expect(stale.output).toContain('Ignoring stale SHA256SUMS entry');
-    expect(await readFile(sumsFile, 'utf8')).toBe(staleSums);
-    const bad = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
-    expect(bad.status).not.toBe(0);
-    expect(bad.output).toContain('SHA256SUMS digest mismatch');
-    await writeFile(sumsFile, `${firstDigest}  ${vsixName('0.2.0')}\n`);
-    const good = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
-    expect(good.status).toBe(0);
-    await unlink(sumsFile);
-    const missing = runFixtureScript(fixture, 'check-vscode-package.mjs', ['--release']);
-    expect(missing.status).not.toBe(0);
-    expect(missing.output).toContain('Missing SHA256SUMS');
   });
 
   it('produces reproducible VSIX bytes across rebuilds and timestamp changes', async () => {
-    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
     const css = path.join(fixture.root, 'vscode', 'src', 'webview', 'preview.css');
     const later = new Date(Date.now() + 3_600_000);
     const { utimes } = await import('node:fs/promises');
@@ -284,7 +329,7 @@ describe('VS Code build and official vsce packaging', () => {
     try {
       const result = runFixtureScript(second, 'package-vscode.mjs');
       expect(result.status, result.output).toBe(0);
-      const secondArchive = path.join(second.root, 'dist', 'release', vsixName('0.2.0'));
+      const secondArchive = path.join(second.root, 'dist', 'release', vsixName(version));
       expect(await digest(secondArchive)).toBe(firstDigest);
     } finally {
       await second.cleanup();
@@ -292,7 +337,7 @@ describe('VS Code build and official vsce packaging', () => {
   });
 
   it('produces identical VSIX bytes across time zones and umasks', async () => {
-    const archive = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
     for (const [tz, umask] of [
       ['Asia/Shanghai', '077'],
       ['America/New_York', '022']
@@ -308,12 +353,24 @@ describe('VS Code build and official vsce packaging', () => {
     ].map(match => match[1]);
     expect(modes.length).toBeGreaterThan(0);
     expect(new Set(modes)).toEqual(new Set(['100644', '100664']));
-    // README is rewritten by vsce in memory; every other staged entry keeps its pinned 0644 mode.
-    expect(modes.filter(mode => mode === '100644').length).toBeGreaterThanOrEqual(files.length - 1);
+    // Markdown files are rewritten by vsce in memory; every other staged entry keeps its pinned 0644 mode.
+    expect(modes.filter(mode => mode === '100644').length).toBeGreaterThanOrEqual(files.length - 2);
+  });
+
+  it('rejects missing or modified offline resources without relying on the stage', async ({ onTestFinished }) => {
+    const archive = path.join(fixture.root, 'dist', 'release', vsixName(version));
+    const dir = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-assets-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    execFileSync('unzip', ['-q', archive, '-d', dir]);
+    const assets = path.join(dir, 'extension', 'dist', 'pdf-assets.js');
+    await writeFile(assets, 'const TEXPANE_PDF_DATA = {};');
+    await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow(/offline assets/);
+    await unlink(assets);
+    await expect(verifyVsixLayout(dir, { baseRoot: fixture.root })).rejects.toThrow(/allowlist/);
   });
 
   it('rejects an archive with an extra file', async () => {
-    const source = path.join(fixture.root, 'dist', 'release', vsixName('0.2.0'));
+    const source = path.join(fixture.root, 'dist', 'release', vsixName(version));
     const dir = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-extra-'));
     try {
       execFileSync('unzip', ['-q', source, '-d', dir]);

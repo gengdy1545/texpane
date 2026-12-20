@@ -97,16 +97,16 @@ function guardDefines(
 async function writeFixture(
   root: string,
   options: { serverSource?: string; launcherSource?: string } = {}
-): Promise<{ cli: string; launcher: string }> {
+): Promise<{ managed: string; launcher: string }> {
   const serverDir = path.join(root, 'packages/server/src');
   const launcherDir = path.join(root, 'scripts/managed-remote');
   await fs.mkdir(serverDir, { recursive: true });
   await fs.mkdir(launcherDir, { recursive: true });
-  const cli = path.join(serverDir, 'cli.ts');
+  const managed = path.join(serverDir, 'managed.ts');
   const launcher = path.join(launcherDir, 'launcher.sh');
-  await fs.writeFile(cli, options.serverSource ?? "console.log('managed fixture');\n", 'utf8');
+  await fs.writeFile(managed, options.serverSource ?? "console.log('managed fixture');\n", 'utf8');
   await fs.writeFile(launcher, options.launcherSource ?? '#!/bin/sh\n# texpane-remote fixture\nexit 0\n', 'utf8');
-  return { cli, launcher };
+  return { managed, launcher };
 }
 
 async function outputFiles(dir: string): Promise<Map<string, Buffer>> {
@@ -126,7 +126,7 @@ async function outputFiles(dir: string): Promise<Map<string, Buffer>> {
 }
 
 describe('managed remote asset build inputs', () => {
-  it('embeds the exact release server bytes and launcher source deterministically', async () => {
+  it('embeds the exact workspace service bytes and launcher source deterministically', async () => {
     const serverDir = await tempDir('texpane-managed-server-release-');
     await buildServer({ outDir: serverDir, release: true });
     const expectedServer = await fs.readFile(path.join(serverDir, 'texpane-server.mjs'));
@@ -144,12 +144,17 @@ describe('managed remote asset build inputs', () => {
     const serverSha = JSON.parse(first.defines.TEXPANE_MANAGED_SERVER_SHA256 as string) as string;
     const launcherSource = JSON.parse(first.defines.TEXPANE_MANAGED_LAUNCHER_SOURCE as string) as string;
     const launcherSha = JSON.parse(first.defines.TEXPANE_MANAGED_LAUNCHER_SHA256 as string) as string;
-    expect(serverSource.startsWith('#!/usr/bin/env node\n')).toBe(true);
+    const invalid = spawnSync(process.execPath, [path.join(serverDir, 'texpane-server.mjs'), '--help'], {
+      encoding: 'utf8',
+      timeout: 5000
+    });
+    expect(invalid.status).toBe(1);
+    expect(invalid.stdout).toBe('');
     expect(Buffer.from(serverSource, 'utf8').equals(expectedServer)).toBe(true);
     expect(serverSha).toBe(sha256Hex(expectedServer));
     expect(launcherSource).toBe(expectedLauncher);
     expect(launcherSha).toBe(sha256Hex(Buffer.from(expectedLauncher, 'utf8')));
-    expect(first.metafile.inputs).toHaveProperty('packages/server/src/cli.ts');
+    expect(first.metafile.inputs).toHaveProperty('packages/server/src/managed.ts');
     const serverInputs = Object.keys(first.metafile.inputs ?? {});
     expect(serverInputs.some(input => input.startsWith('node_modules/chokidar/'))).toBe(true);
     expect(serverInputs.some(input => input.startsWith('node_modules/readdirp/'))).toBe(true);
@@ -168,7 +173,7 @@ describe('managed remote asset build inputs', () => {
     const dependencyFixture = await writeFixture(escapedDependency, {
       serverSource: "import './outside.js';\nconsole.log('fixture');\n"
     });
-    await fs.symlink(outsideModule, path.join(path.dirname(dependencyFixture.cli), 'outside.js'));
+    await fs.symlink(outsideModule, path.join(path.dirname(dependencyFixture.managed), 'outside.js'));
     await expect(buildManagedAssetDefines({ root: escapedDependency, tempParent })).rejects.toThrow(
       /outside the checkout|unavailable/
     );
@@ -176,8 +181,8 @@ describe('managed remote asset build inputs', () => {
 
     const escapedEntry = await tempDir('texpane-managed-fixture-entry-');
     const entryFixture = await writeFixture(escapedEntry);
-    await fs.rm(entryFixture.cli);
-    await fs.symlink(path.join(outsideDir, 'outside-entry.ts'), entryFixture.cli);
+    await fs.rm(entryFixture.managed);
+    await fs.symlink(path.join(outsideDir, 'outside-entry.ts'), entryFixture.managed);
     await fs.writeFile(path.join(outsideDir, 'outside-entry.ts'), "console.log('outside entry');\n", 'utf8');
     await expect(buildManagedAssetDefines({ root: escapedEntry, tempParent })).rejects.toThrow(
       /outside the checkout|unavailable/
@@ -195,7 +200,7 @@ describe('managed remote asset build inputs', () => {
     await fs.mkdir(path.join(linkedLauncherDir, 'scripts'), { recursive: true });
     await fs.mkdir(path.join(linkedLauncherDir, 'packages/server/src'), { recursive: true });
     await fs.writeFile(
-      path.join(linkedLauncherDir, 'packages/server/src/cli.ts'),
+      path.join(linkedLauncherDir, 'packages/server/src/managed.ts'),
       "console.log('fixture');\n",
       'utf8'
     );

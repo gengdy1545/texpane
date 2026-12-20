@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 
-export const DEFAULT_CLI_TIMEOUT_MS = 5_000;
-export const MAX_CLI_TIMEOUT_MS = 15_000;
-export const DEFAULT_CLI_MAX_OUTPUT_BYTES = 512 * 1024;
-export const MAX_CLI_MAX_OUTPUT_BYTES = 1024 * 1024;
-export const DEFAULT_WORKTREE_LIMIT = 200;
-export const MAX_WORKTREE_LIMIT = 500;
+const DEFAULT_CLI_TIMEOUT_MS = 5_000;
+const MAX_CLI_TIMEOUT_MS = 15_000;
+const DEFAULT_CLI_MAX_OUTPUT_BYTES = 512 * 1024;
+const MAX_CLI_MAX_OUTPUT_BYTES = 1024 * 1024;
+const DEFAULT_WORKTREE_LIMIT = 200;
+const MAX_WORKTREE_LIMIT = 500;
 
 const MAX_WORKSPACE_ID_LENGTH = 4096;
 const MAX_HOST_ID_LENGTH = 4096;
@@ -168,8 +168,7 @@ function resolveMaxOutputBytes(value: unknown): number {
 }
 
 /** Explicit Orca CLI scope. Paired scope is only accepted for worktree queries. */
-export type OrcaCliScope =
-  { readonly kind: 'local' } | { readonly kind: 'paired'; readonly environmentId: string };
+type OrcaCliScope = { readonly kind: 'local' } | { readonly kind: 'paired'; readonly environmentId: string };
 
 export type OrcaCliRequest =
   | { readonly command: 'host list'; readonly scope: { readonly kind: 'local' } }
@@ -182,7 +181,7 @@ export interface OrcaCliRunOptions {
   readonly maxOutputBytes?: number;
 }
 
-export interface OrcaCliResult {
+interface OrcaCliResult {
   readonly stdout: string;
 }
 

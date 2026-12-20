@@ -46,7 +46,7 @@
         "title": "TeXPane",
         "extensions": [".tex"],
         "entry": "dist/editor/index.html",
-        "priority": "option",
+        "priority": "default",
         "contentKind": "text",
         "frame": "isolated"
       }

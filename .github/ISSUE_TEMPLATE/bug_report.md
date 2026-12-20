@@ -14,7 +14,7 @@ Remove private documents, tokens, identifying paths and account details.
 ## Environment
 
 - OS and TeX distribution
-- TeXPane version and host (Orca plugin, VS Code extension or browser workspace)
+- TeXPane version and host (Orca plugin or VS Code extension)
 - Orca Desktop version or VS Code version
-- Workspace location (local project, remote project host or remote browser over SSH)
+- Workspace location (local, Orca managed SSH or VS Code Remote SSH)
 - TeX engine

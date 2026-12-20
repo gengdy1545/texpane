@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { WORKSPACE_IDLE_MS } from '../../plugin/src/remote-connection.js';
 import { makeTempDir, removeDir } from '../helpers/fs.js';
 import {
   ALIAS,
@@ -31,6 +30,91 @@ function holdChildExit(child: FakeChild): () => void {
 }
 
 describe('managed connection lifecycle', () => {
+  it('hands a returning sidebar one inventory check without unlocking the connection early', async () => {
+    const rig = await createManagedRig();
+    try {
+      await rig.connect();
+      const id = rig.manager.lookup(WORKSPACE_ID)!.connectionId;
+      rig.cli.requests.length = 0;
+      rig.manager.noteFocus('other', true);
+      rig.manager.noteFocus(WORKSPACE_ID, true);
+      rig.manager.noteFocus(WORKSPACE_ID, true);
+      await vi.waitFor(() => expect(rig.cli.requests).toHaveLength(3));
+      expect(rig.manager.lookup(WORKSPACE_ID)).toBeNull();
+      expect(rig.manager.isCurrent(WORKSPACE_ID, id)).toBe(false);
+      expect((await rig.manager.status(PANEL_ID)).phase).toBe('connected');
+      expect(rig.cli.requests).toHaveLength(3);
+      expect(rig.manager.isCurrent(WORKSPACE_ID, id)).toBe(true);
+      // The handoff belongs to one return, not to subsequent status requests.
+      expect((await rig.manager.status(PANEL_ID)).phase).toBe('connected');
+      expect(rig.cli.requests).toHaveLength(6);
+      expect(rig.manager.lookup(WORKSPACE_ID)?.connectionId).toBe(id);
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it('does not authorize actions from a prepared panel check or reuse it after a late mount', async () => {
+    const rig = await createManagedRig();
+    try {
+      await rig.connect();
+      const prepare = async () => {
+        rig.cli.requests.length = 0;
+        rig.manager.noteFocus('other', true);
+        rig.manager.noteFocus(WORKSPACE_ID, true);
+        await vi.waitFor(() => expect(rig.cli.requests).toHaveLength(3));
+      };
+      await prepare();
+      expect(await rig.manager.use(WORKSPACE_ID)).toMatchObject({ status: 'active' });
+      expect(rig.cli.requests).toHaveLength(6);
+      await prepare();
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 2000);
+      try {
+        expect((await rig.manager.status(PANEL_ID)).phase).toBe('connected');
+        expect(rig.cli.requests).toHaveLength(6);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      await rig.close();
+    }
+  });
+
+  it('abandons an old focus check and never restores a changed or removed target', async () => {
+    const row = workspaceRow();
+    const rig = await createManagedRig({ rows: [row] });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    try {
+      await rig.connect();
+      rig.cli.requests.length = 0;
+      rig.world.onRun = () => gate;
+      rig.manager.noteFocus('other', true);
+      rig.manager.noteFocus(WORKSPACE_ID, true);
+      await vi.waitFor(() => expect(rig.cli.requests.length).toBeGreaterThan(0));
+      const signal = rig.cli.options.at(-1)?.signal;
+      rig.manager.noteFocus('other', true);
+      expect(signal?.aborted).toBe(true);
+      release();
+      rig.cli.requests.length = 0;
+      rig.manager.noteFocus(WORKSPACE_ID, true);
+      await vi.waitFor(() => expect(rig.cli.requests).toHaveLength(3));
+      row.path = '/srv/moved';
+      expect(await rig.manager.status(PANEL_ID)).toMatchObject({ code: 'target_changed' });
+      expect(rig.manager.lookup(WORKSPACE_ID)).toBeNull();
+      rig.manager.forgetWorkspace(WORKSPACE_ID);
+      rig.manager.noteFocus('other', true);
+      rig.manager.noteFocus(WORKSPACE_ID, true);
+      expect((await rig.manager.status(PANEL_ID)).phase).toBe('idle');
+      expect(rig.cli.requests).toHaveLength(3);
+    } finally {
+      release();
+      await rig.close();
+    }
+  });
+
   it('reuses one tunnel and watcher per workspace through ten remounts and a round trip', async () => {
     const rig = await createManagedRig({
       rows: [workspaceRow(), workspaceRow({ id: 'ws-b', hostId: 'ssh:host-b' })]
@@ -104,29 +188,19 @@ describe('managed connection lifecycle', () => {
     }
   });
 
-  it('retires only a positively backgrounded session after 30 idle minutes and clears the timer', async () => {
+  it('keeps a background workspace across days and closes it on removal', async () => {
     const rig = await createManagedRig();
     try {
       await rig.connect(WORKSPACE_ID);
       await vi.waitFor(() => expect(rig.server.openStreams()).toBe(1));
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      expect(WORKSPACE_IDLE_MS).toBe(1_800_000);
-      rig.manager.noteFocus('');
-      vi.advanceTimersByTime(2 * WORKSPACE_IDLE_MS);
-      expect(rig.manager.activeCount()).toBe(1);
       rig.manager.noteFocus('ws-b');
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS - 1);
-      rig.manager.noteFocus(WORKSPACE_ID);
-      vi.advanceTimersByTime(2 * WORKSPACE_IDLE_MS);
-      expect(rig.manager.activeCount()).toBe(1);
-      rig.manager.noteFocus('ws-b');
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS - 1);
-      expect((await rig.manager.use(WORKSPACE_ID))?.status).toBe('active');
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS - 1);
-      expect(rig.manager.activeCount()).toBe(1);
-      // Repeated notifications for another workspace do not extend the deadline.
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       rig.manager.noteFocus('ws-c');
-      vi.advanceTimersByTime(1);
+      expect((await rig.manager.use(WORKSPACE_ID))?.status).toBe('active');
+      expect(rig.manager.activeCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      rig.manager.forgetWorkspace(WORKSPACE_ID);
       expect(rig.activeCounts).toEqual([1, 0]);
       expect(await rig.manager.use(WORKSPACE_ID)).toBeNull();
       vi.useRealTimers();
@@ -138,7 +212,7 @@ describe('managed connection lifecycle', () => {
     }
   });
 
-  it('protects queued and running builds and cancels idle retirement on deactivation', async () => {
+  it('keeps queued, running and finished builds alive until deactivation', async () => {
     let states = 0;
     const rig = await createManagedRig({ onState: () => states++ });
     try {
@@ -146,18 +220,18 @@ describe('managed connection lifecycle', () => {
       await vi.waitFor(() => expect(rig.server.openStreams()).toBe(1));
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       rig.manager.noteFocus('ws-b');
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
       for (const build of ['queued', 'running', 'idle'] as const) {
         const next = states + 1;
         rig.server.sendState(undefined, build);
         await vi.waitFor(() => expect(states).toBe(next));
         if (build !== 'idle') {
-          vi.advanceTimersByTime(2 * WORKSPACE_IDLE_MS);
+          vi.advanceTimersByTime(24 * 60 * 60 * 1000);
           expect(rig.manager.activeCount()).toBe(1);
           expect(vi.getTimerCount()).toBe(0);
         }
       }
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
       const closing = rig.manager.closeAll(true);
       vi.useRealTimers();
       await closing;
@@ -423,22 +497,23 @@ describe('managed connection lifecycle', () => {
     }
   });
 
-  it('bounds retained connections by evicting and closing the oldest completed record', async () => {
+  it('preserves all eight connections at capacity and reuses a released slot', async () => {
     const rows = Array.from({ length: 9 }, (_, index) =>
       workspaceRow({ id: `ws-${index + 1}`, hostId: `ssh:host-${index + 1}` })
     );
     const rig = await createManagedRig({ rows, active: 'ws-1' });
     try {
-      for (const row of rows) expect((await rig.connect(row.id as string)).phase).toBe('connected');
-      expect(rig.manager.lookup('ws-1')).toBeNull();
-      expect(rig.manager.lookup('ws-9')).not.toBeNull();
-      const launchers = rig.spawner.calls.filter(call => !call.args.includes('-G') && !call.args.includes('-N'));
-      const tunnels = rig.spawner.calls.filter(call => call.args.includes('-N'));
-      await vi.waitFor(() => {
-        expect(launchers[0]!.child.hasExited).toBe(true);
-        expect(tunnels[0]!.child.hasExited).toBe(true);
-      });
-      expect(tunnels[8]!.child.hasExited).toBe(false);
+      for (const row of rows.slice(0, 8)) expect((await rig.connect(row.id as string)).phase).toBe('connected');
+      expect(await rig.connect('ws-9')).toMatchObject({ code: 'too_many_connections' });
+      expect(rig.manager.lookup('ws-1')).not.toBeNull();
+      expect(rig.manager.lookup('ws-9')).toBeNull();
+      expect(rig.spawner.calls).toHaveLength(8 * 3);
+      const status = await rig.manager.status(PANEL_ID, 'ws-2');
+      await rig.manager.disconnect(PANEL_ID, { targetToken: status.targetToken });
+      expect((await rig.connect('ws-9')).phase).toBe('connected');
+      expect(rig.manager.lookup('ws-1')).not.toBeNull();
+      expect(rig.manager.lookup('ws-2')).toBeNull();
+      expect(rig.manager.activeCount()).toBe(8);
     } finally {
       await rig.close();
     }
@@ -459,9 +534,9 @@ describe('managed connection lifecycle', () => {
       expect(rig.manager.activeCount()).toBe(8);
       rig.server.sendState();
       await vi.waitFor(() => expect(states).toBe(16));
-      expect((await rig.connect('ws-8')).phase).toBe('connected');
+      expect(await rig.connect('ws-8')).toMatchObject({ code: 'too_many_connections' });
       expect(rig.manager.lookup('ws-0')).not.toBeNull();
-      expect(rig.manager.lookup('ws-1')).toBeNull();
+      expect(rig.manager.lookup('ws-1')).not.toBeNull();
       expect(rig.manager.activeCount()).toBe(8);
     } finally {
       await rig.close();

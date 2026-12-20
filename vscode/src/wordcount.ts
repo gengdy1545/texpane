@@ -33,14 +33,6 @@ export function tallyStats(
   return tally;
 }
 
-export interface WordCountDetails {
-  projectName: string;
-  scopeLabel: string;
-  header: string;
-  summary: string;
-  report: WordReport;
-}
-
 export function formatWordCountDetails(
   projectName: string,
   scopeLabel: string,

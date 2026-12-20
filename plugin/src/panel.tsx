@@ -7,6 +7,7 @@ import {
   EmptyState,
   env,
   Heading,
+  host,
   IconButton,
   List,
   ListItem,
@@ -26,7 +27,7 @@ import {
   type PanelContext
 } from 'orca';
 import type { CompileMode, Engine, ProjectConfigPatch } from '@texpane/core';
-import { panelMessages, type PanelMessages } from './panel-messages.js';
+import { panelMessages, type NodeHelp, type PanelMessages } from './panel-messages.js';
 import {
   MANAGED_CONNECT_TIMEOUT_MS,
   MANAGED_DISCOVER_TIMEOUT_MS,
@@ -38,6 +39,7 @@ import {
 import type {
   EditorLocation,
   EditorLocationEvent,
+  PanelStatus,
   ListMainFilesResult,
   ManagedChoice,
   PluginState,
@@ -61,23 +63,64 @@ import {
   notifyWordCountVisible,
   resetWordCount,
   setWordScope,
-  setupWordCount
+  setupWordCount,
+  wordOpenAtom
 } from './word-panel.js';
 
-const locationAtom = atom<EditorLocation | null>(null);
-const outlineOpenAtom = atom(true);
+declare const TEXPANE_TRACE_FOCUS: boolean;
+let cursorLocation: EditorLocation | null = null;
+const selectedSectionAtom = atom('');
+let cachedOutline: ReturnType<typeof buildOutline> | null = null;
+const outlineOpenAtom = atom('texpane.outline.open', true, { persist: 'workspace', version: 1 });
+const slowLoadAtom = atom(false);
+let progressTimer: ReturnType<typeof setTimeout> | undefined;
 /** Safe workspace UI preference: which outline items are expanded. No paths or project data. */
 const outlineExpandedAtom = atom<string[] | null>('texpane.outline.expanded', null, {
   persist: 'workspace',
   version: 1
 });
-const diagnosticsAtom = atom<{ run: number; open: boolean } | null>(null);
+const diagnosticsAtom = atom<{ run: number; open: boolean } | null>('texpane.diagnostics.open', null, {
+  persist: 'workspace',
+  version: 1
+});
+// Only the form shape is needed before the worker verifies focus. Never persist project
+// names, contents, connection details, trust or executable controls in the initial view.
+type Layout = 'single' | 'picker' | 'choose' | 'empty' | null;
+const layoutAtom = atom<Layout>('texpane.panel.layout', null, { persist: 'workspace', version: 1 });
+
+function viewPreferences() {
+  return {
+    layout: read(layoutAtom),
+    outline: read(outlineOpenAtom),
+    expanded: read(outlineExpandedAtom),
+    diagnostics: read(diagnosticsAtom),
+    words: read(wordOpenAtom)
+  };
+}
+
+// Orca restores workspace atoms on mount. A still-mounted panel can also follow several
+// workspace changes during one run. Keep only bounded disclosure preferences between them.
+const views = new Map<string, ReturnType<typeof viewPreferences>>();
+function switchView(previous: string | null, next: string | null): void {
+  if (previous) {
+    views.delete(previous);
+    views.set(previous, viewPreferences());
+    if (views.size > 16) views.delete(views.keys().next().value!);
+  }
+  const view = next ? views.get(next) : undefined;
+  set(layoutAtom, view?.layout ?? null);
+  set(outlineOpenAtom, view?.outline ?? true);
+  set(outlineExpandedAtom, view?.expanded ?? null);
+  set(diagnosticsAtom, view?.diagnostics ?? null);
+  set(wordOpenAtom, view?.words ?? false);
+}
 const stateAtom = atom<PluginState | null>(null);
 const errorAtom = atom<string | null>(null);
 const busyAtom = atom<string | null>(null);
 const remoteStatusAtom = atom<RemoteConnectionStatus | null>(null);
 const remoteTargetTokenAtom = atom<string | null>(null);
 const remoteErrorAtom = atom<string | null>(null);
+const nodeHelpAtom = atom<string | null>(null);
 const remoteBusyAtom = atom(false);
 const managedBusyAtom = atom<ManagedBusy | null>(null);
 const managedChoicesAtom = atom<ManagedChoice[] | null>(null);
@@ -86,6 +129,7 @@ const managedCandidateAtom = atom<ManagedCandidate | null>(null);
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let focusTimer: ReturnType<typeof setTimeout> | null = null;
+let focusCheck = 0;
 const READ_BACKOFF_MS = [250, 750];
 
 const CONNECTION_ERROR_CODES = new Set([
@@ -112,6 +156,8 @@ const CONNECTION_ERROR_CODES = new Set([
   'managed_target_changed',
   'managed_invalid_alias',
   'managed_node_required',
+  'managed_node_incompatible',
+  'managed_node_runtime_invalid',
   'managed_start_failed',
   'managed_tunnel_failed',
   'managed_timeout'
@@ -186,7 +232,8 @@ let visibilityCheckQueued = false;
 function resetProjectScope(): void {
   ++scopeEpoch;
   closeMainPicker();
-  set(locationAtom, null);
+  cachedOutline = null;
+  setCursorLocation(null);
   set(diagnosticsAtom, null);
   set(outlineOpenAtom, true);
   set(outlineExpandedAtom, null);
@@ -199,9 +246,27 @@ function applyState(next: PluginState, id: string): boolean {
   const key = `${id}\u0000${next.selection.directory ?? ''}\u0000${next.selection.generation}`;
   const changed = scopeKey !== null && scopeKey !== key;
   if (changed) resetProjectScope();
+  // Replayed watcher events and repeated reads should not rebuild the native tree.
+  const previous = read(stateAtom);
+  if (!changed && previous && JSON.stringify(previous) === JSON.stringify(next)) return false;
+  const view = projectView(next.selection, panelMessages(env.locale));
+  const layout: Layout =
+    view.kind === 'empty'
+      ? 'empty'
+      : next.selection.directory === null
+        ? 'choose'
+        : view.kind === 'select'
+          ? 'picker'
+          : 'single';
+  if (layout !== read(layoutAtom)) set(layoutAtom, layout);
   scopeKey = key;
+  if (!cachedOutline || !sameOutline(cachedOutline.items, next.outline)) {
+    cachedOutline = buildOutline(next.outline);
+    setCursorLocation(cursorLocation);
+  }
+  clearTimeout(progressTimer);
   set(stateAtom, next);
-  setWordScope(id, next.selection.directory === null ? null : next.selection.generation);
+  setWordScope(id, next);
   return changed;
 }
 
@@ -214,9 +279,8 @@ function clearPanelState(): void {
   workspaceId = null;
   scopeKey = null;
   ++scopeEpoch;
-  set(locationAtom, null);
-  set(diagnosticsAtom, null);
-  set(outlineOpenAtom, true);
+  cachedOutline = null;
+  setCursorLocation(null);
   set(stateAtom, null);
   set(busyAtom, null);
   set(errorAtom, null);
@@ -234,8 +298,10 @@ function cancelReadRetry(): void {
 }
 
 /** Retry only reads, scoped to the current panel, project and request. Never replay an action or SSH launch. */
-function retryRead(attempt: number): boolean {
-  const delay = READ_BACKOFF_MS[attempt];
+function retryRead(attempt: number, staleFocus = false): boolean {
+  // A reply for the previous focus is already obsolete. Retry it once on the
+  // next turn, while retaining the normal backoff for actual host failures.
+  const delay = staleFocus && attempt === 0 ? 0 : READ_BACKOFF_MS[attempt];
   if (delay === undefined) return false;
   cancelReadRetry();
   const id = refreshId;
@@ -255,40 +321,58 @@ function retryRead(attempt: number): boolean {
 /** Resolve the focused target first. A disconnected paired project has no state to read. */
 async function refreshPanel(attempt = 0): Promise<void> {
   cancelReadRetry();
+  const start = TEXPANE_TRACE_FOCUS ? Date.now() : 0;
   const scope = scopeEpoch;
   const version = remoteGeneration;
-  const pending = refreshRemoteStatus();
+  const pending = refreshRemoteStatus(true);
   const request = remoteRequestId;
   const status = await pending;
+  if (TEXPANE_TRACE_FOCUS)
+    console.log(`[texpane.focus] panel start=${start} attempt=${attempt} reply=${Date.now() - start}ms`);
   if (version !== remoteGeneration || scope !== scopeEpoch || request !== remoteRequestId) return;
   if (status?.target === 'remote' && status.phase !== 'connected') {
     if (workspaceId) invalidatePanelForConnectionChange();
     return;
   }
-  if (status && isBriefUnavailableStatus(status) && retryRead(attempt)) return;
-  await refreshState(attempt);
+  if (status && isBriefUnavailableStatus(status)) {
+    const stale = !!status.focusedWorkspaceId && status.focusedWorkspaceId !== contextWorkspaceId;
+    if (retryRead(attempt, stale)) return;
+  }
+  if (status && (status.localState || status.remoteState)) {
+    // Apply the connection and the matching project within one native render batch.
+    // No project data or focus identifier belongs in the connection atom.
+    const { localState, remoteState, focusedWorkspaceId: _focus, ...connection } = status;
+    applyRemoteStatus(connection);
+    await refreshState(attempt, connection.target === 'local' ? localState : remoteState);
+  } else {
+    await refreshState(attempt);
+  }
+  if (TEXPANE_TRACE_FOCUS && scope === scopeEpoch && read(stateAtom)) {
+    console.log(`[texpane.focus] panel start=${start} ready=${Date.now() - start}ms`);
+  }
 }
 
-async function refreshState(attempt = 0): Promise<void> {
+async function refreshState(attempt = 0, snapshot?: StateWithEditorLocation): Promise<void> {
   cancelReadRetry();
   const id = ++refreshId;
   const epoch = scopeEpoch;
   try {
-    const next: StateWithEditorLocation = await plugin.request(
-      'texpane.getState',
-      workspaceId ? { workspaceId } : {}
-    );
+    const pinned = workspaceId ?? contextWorkspaceId;
+    const next: StateWithEditorLocation =
+      snapshot ?? (await plugin.request('texpane.getState', pinned ? { workspaceId: pinned } : {}));
     // A project change applied while this read was in flight makes the answer a stale snapshot.
     if (id !== refreshId || epoch !== scopeEpoch) return;
     // A newer workspace.changed event adopted a different target while this response was in flight.
-    if (contextWorkspaceId !== null && next.workspaceId !== contextWorkspaceId && workspaceId === null) {
+    if (contextWorkspaceId !== null && next.workspaceId !== contextWorkspaceId) {
+      if (!retryRead(attempt, true)) set(errorAtom, panelMessages(env.locale).workspaceUnavailable);
       return;
     }
     const switched = workspaceId !== next.workspaceId;
     workspaceId = next.workspaceId;
     contextWorkspaceId = next.workspaceId;
-    const changed = applyState(next, next.workspaceId);
-    if (switched || changed) set(locationAtom, next.editorLocation ?? null);
+    const { workspaceId: resolvedId, editorLocation, ...state } = next;
+    const changed = applyState(state, resolvedId);
+    if (switched || changed) setCursorLocation(editorLocation ?? null);
     set(errorAtom, null);
   } catch (err) {
     if (id !== refreshId || epoch !== scopeEpoch) return;
@@ -318,7 +402,8 @@ function scheduleRefresh(): void {
   if (refreshTimer) return;
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
-    void refreshState();
+    if (isPanelVisible()) void refreshState();
+    else panelStale = true;
   }, 140);
 }
 
@@ -442,6 +527,7 @@ function clearManagedInputs(): void {
 }
 
 function resetManagedFlow(): void {
+  set(nodeHelpAtom, null);
   ++managedRequestId;
   managedAbort?.abort();
   managedAbort = null;
@@ -488,22 +574,43 @@ function applyRemoteStatus(next: RemoteConnectionStatus): void {
     autoDiscoverToken = null;
     set(remoteErrorAtom, null);
   }
-  set(remoteStatusAtom, next);
+  if (JSON.stringify(read(remoteStatusAtom)) !== JSON.stringify(next)) set(remoteStatusAtom, next);
   set(remoteTargetTokenAtom, nextToken);
   maybeAutoDiscover(next);
 }
 
-async function refreshRemoteStatus(): Promise<RemoteConnectionStatus | null> {
+async function refreshRemoteStatus(includeLocalState = false): Promise<PanelStatus | null> {
   const id = ++remoteRequestId;
   const version = remoteGeneration;
   try {
     // Focus-scoped so the exact focused target (including unlisted paired workspaces) keeps one
     // stable target token across consecutive status calls.
-    const next = (await plugin.request('texpane.remoteStatus', {})) as RemoteConnectionStatus;
+    const response: PanelStatus = await plugin.request(
+      'texpane.remoteStatus',
+      includeLocalState ? { includeLocalState: true } : {}
+    );
+    const { localState, remoteState, focusedWorkspaceId, ...next } = response;
     if (id !== remoteRequestId || version !== remoteGeneration) return null;
+    // A status can arrive after workspace.changed but still describe the old
+    // focus. Never render it or begin discovery using its target token.
+    const resolved = focusedWorkspaceId ?? localState?.workspaceId ?? remoteState?.workspaceId;
+    if (resolved && contextWorkspaceId && resolved !== contextWorkspaceId) {
+      return {
+        focusedWorkspaceId: resolved,
+        target: 'none',
+        phase: 'idle',
+        code: 'workspace_unavailable',
+        canConnect: false,
+        canDisconnect: false
+      };
+    }
+    if (resolved) contextWorkspaceId = resolved;
     // A returned (not thrown) brief lookup failure on the same target keeps the last good status.
     const existing = read(remoteStatusAtom);
     if (existing !== null && existing.target !== 'none' && isBriefUnavailableStatus(next)) return next;
+    if (includeLocalState && (next.target === 'local' ? localState : next.phase === 'connected' && remoteState)) {
+      return response;
+    }
     applyRemoteStatus(next);
     return next;
   } catch (err) {
@@ -519,6 +626,7 @@ async function refreshRemoteStatus(): Promise<RemoteConnectionStatus | null> {
 }
 
 function clearStaleRemoteError(): void {
+  set(nodeHelpAtom, null);
   set(remoteErrorAtom, null);
   const current = read(remoteStatusAtom);
   if (!current || current.target !== 'remote' || !current.code) return;
@@ -565,7 +673,9 @@ function cancelManaged(): void {
   managedAbort?.abort();
   managedAbort = null;
   set(managedBusyAtom, null);
-  if (busy === 'discover') {
+  // A cancelled connection consumes the candidate. An interrupted inspection
+  // still has a valid environment picker and can inspect another choice.
+  if (busy !== 'inspect') {
     managedToken = null;
     clearManagedInputs();
     const token = read(remoteTargetTokenAtom);
@@ -831,8 +941,7 @@ async function disconnectRemote(): Promise<void> {
   }
 }
 
-function connectionCodeMessage(code: string | null | undefined, m: PanelMessages): string | null {
-  if (!code) return null;
+function connectionCodeMessage(code: string, m: PanelMessages): string | NodeHelp {
   switch (code) {
     case 'unauthorized':
     case 'forbidden':
@@ -863,6 +972,10 @@ function connectionCodeMessage(code: string | null | undefined, m: PanelMessages
       return m.managedInvalidAlias;
     case 'managed_node_required':
       return m.managedNodeRequired;
+    case 'managed_node_incompatible':
+      return m.managedNodeIncompatible;
+    case 'managed_node_runtime_invalid':
+      return m.managedNodeRuntimeInvalid;
     case 'managed_start_failed':
       return m.managedStartFailed;
     case 'managed_tunnel_failed':
@@ -874,6 +987,35 @@ function connectionCodeMessage(code: string | null | undefined, m: PanelMessages
     default:
       return m.remoteRetry;
   }
+}
+
+function connectionError(code: string, m: PanelMessages) {
+  const message = connectionCodeMessage(code, m);
+  if (typeof message === 'string') return <Text tone="danger">{message}</Text>;
+  const open = read(nodeHelpAtom) === code;
+  const label = open ? m.hideNodeHelp : m.showNodeHelp;
+  return (
+    <Stack gap="xs">
+      <Row align="center" gap="xs">
+        <Box grow minWidth={0}>
+          <Text tone="danger">{message.summary}</Text>
+        </Box>
+        <IconButton
+          icon="info"
+          label={label}
+          tooltip={label}
+          size="sm"
+          variant="ghost"
+          onPress={() => set(nodeHelpAtom, open ? null : code)}
+        />
+      </Row>
+      {open && (
+        <Text size="sm" muted>
+          {message.detail}
+        </Text>
+      )}
+    </Stack>
+  );
 }
 
 async function reveal(file: string | null, line: number | null, column?: number | null): Promise<void> {
@@ -949,16 +1091,18 @@ function recheckMissingContext(): void {
   void refreshPanel();
 }
 
-function switchWorkspace(): void {
+function switchWorkspace(previous: string | null = workspaceId): void {
+  switchView(previous, contextWorkspaceId);
   ++generation;
   clearPanelState();
   resetRemoteConnection();
   recheckedContextId = null;
   panelStale = !isPanelVisible();
-  if (!panelStale) void refreshPanel();
+  if (!panelStale) void initialRead(setupEpoch);
 }
 
 function handleWorkspaceChanged(event: unknown): void {
+  ++focusCheck;
   const nextId = workspaceChangedContextId(event);
   const previousId = contextWorkspaceId ?? workspaceId;
   if (nextId === null) {
@@ -966,8 +1110,9 @@ function handleWorkspaceChanged(event: unknown): void {
     // Orca can briefly publish a null context between two windows on the same workspace.
     focusTimer = setTimeout(() => {
       focusTimer = null;
+      ++focusCheck;
       contextWorkspaceId = null;
-      switchWorkspace();
+      switchWorkspace(previousId);
     }, 180);
     return;
   }
@@ -978,7 +1123,13 @@ function handleWorkspaceChanged(event: unknown): void {
     // discarding the initial focus-scoped requests already in flight. If those are still running,
     // their completion performs the recheck.
     contextWorkspaceId = nextId;
-    if (setupRequestsDone) recheckMissingContext();
+    const remote = read(remoteStatusAtom);
+    if (
+      remote?.target === 'remote' &&
+      (remote.code || (read(managedCandidateAtom) && read(remoteErrorAtom)) || read(managedBusyAtom) === 'connect')
+    ) {
+      switchWorkspace();
+    } else if (setupRequestsDone) recheckMissingContext();
     return;
   }
   if (nextId === previousId) {
@@ -988,7 +1139,7 @@ function handleWorkspaceChanged(event: unknown): void {
     return;
   }
   contextWorkspaceId = nextId;
-  switchWorkspace();
+  switchWorkspace(previousId);
 }
 
 function isPanelVisible(): boolean {
@@ -1000,7 +1151,38 @@ function isPanelVisible(): boolean {
   }
 }
 
-function handlePanelVisible(): void {
+async function handlePanelVisible(): Promise<void> {
+  // An initially hidden mount has not adopted any workspace yet. Its first
+  // status read resolves focus and must preserve the hydrated disclosures.
+  if (!setupRequestsDone && panelStale && !workspaceId) {
+    panelStale = false;
+    await initialRead(setupEpoch);
+    return;
+  }
+  // A hidden panel can miss events. A read-only focus check avoids opening a
+  // project, rediscovering SSH, or clearing the tree when nothing changed.
+  const check = ++focusCheck;
+  const epoch = setupEpoch;
+  let context: unknown;
+  try {
+    context = await host.call('workspace.readContext');
+  } catch {
+    // A failed lookup is not evidence that the user switched workspaces.
+  }
+  if (epoch !== setupEpoch || !isPanelVisible()) return;
+  // A newer workspace event wins over this response. We still need to flush
+  // changes buffered while hidden if that event repeated the same ID.
+  const next = check === focusCheck ? workspaceChangedContextId({ context }) : null;
+  if (next) {
+    if (focusTimer) clearTimeout(focusTimer);
+    focusTimer = null;
+    if (next !== (contextWorkspaceId ?? workspaceId)) {
+      const previous = contextWorkspaceId ?? workspaceId;
+      contextWorkspaceId = next;
+      switchWorkspace(previous);
+      return;
+    }
+  }
   try {
     notifyWordCountVisible();
   } catch {
@@ -1008,7 +1190,7 @@ function handlePanelVisible(): void {
   }
   if (panelStale) {
     panelStale = false;
-    void refreshPanel();
+    void initialRead(epoch);
   }
 }
 
@@ -1021,8 +1203,24 @@ function scheduleVisibilityCheck(): void {
     if (current === observedVisible) return;
     const becameVisible = current && !observedVisible;
     observedVisible = current;
-    if (becameVisible) handlePanelVisible();
+    if (becameVisible) void handlePanelVisible();
+    else ++focusCheck;
   });
+}
+
+async function initialRead(epoch: number): Promise<void> {
+  const initialFocus = contextWorkspaceId;
+  if (read(stateAtom) === null) {
+    clearTimeout(progressTimer);
+    set(slowLoadAtom, false);
+    progressTimer = setTimeout(() => {
+      if (epoch === setupEpoch && isPanelVisible() && !read(stateAtom)) set(slowLoadAtom, true);
+    }, 180);
+  }
+  await refreshPanel();
+  if (epoch !== setupEpoch || (initialFocus && initialFocus !== contextWorkspaceId)) return;
+  setupRequestsDone = true;
+  recheckMissingContext();
 }
 
 async function retryPanel(): Promise<void> {
@@ -1034,27 +1232,58 @@ function defaultOutlineExpanded(outline: PluginState['outline']): string[] {
   return outline.flatMap((item, i) => ((outline[i + 1]?.level ?? item.level) > item.level ? [String(i)] : []));
 }
 
-function storedOutlineExpanded(): string[] | null {
-  const stored = read(outlineExpandedAtom);
-  if (!Array.isArray(stored)) return null;
-  return stored.filter((key): key is string => typeof key === 'string');
+function sameOutline(a: PluginState['outline'], b: PluginState['outline']): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((item, index) => {
+        const other = b[index]!;
+        return (
+          item.file === other.file &&
+          item.line === other.line &&
+          item.level === other.level &&
+          item.title === other.title
+        );
+      }))
+  );
+}
+
+function buildOutline(items: PluginState['outline']) {
+  const tree = outlineTree(items);
+  const defaults = defaultOutlineExpanded(items);
+  const validKeys = new Set(items.map((_, index) => String(index)));
+  let previous: string[] | null = null;
+  let expanded = defaults;
+  return {
+    items,
+    tree,
+    expandedKeys(stored: string[] | null) {
+      if (previous !== stored) {
+        previous = stored;
+        expanded = Array.isArray(stored) ? stored.filter(key => validKeys.has(key)) : defaults;
+      }
+      return expanded;
+    }
+  };
+}
+
+// Keep the exact line for subsequent outline changes without repainting on every line.
+function setCursorLocation(cursor: EditorLocation | null): void {
+  cursorLocation = cursor;
+  const key = cursor && cachedOutline ? (currentSection(cachedOutline.items, cursor.file, cursor.line) ?? '') : '';
+  if (key !== read(selectedSectionAtom)) set(selectedSectionAtom, key);
 }
 
 function toggleOutlineItem(key: string, expanded: boolean): void {
-  const state = read(stateAtom);
-  const outline = state?.outline ?? [];
-  const stored = storedOutlineExpanded();
-  const base = new Set(stored ?? defaultOutlineExpanded(outline));
+  if (!cachedOutline) return;
+  const base = new Set(cachedOutline.expandedKeys(read(outlineExpandedAtom)));
   if (expanded) base.add(key);
   else base.delete(key);
-  const next = [...base].filter(candidate => {
-    const index = Number(candidate);
-    return Number.isInteger(index) && index >= 0 && index < outline.length;
-  });
-  set(outlineExpandedAtom, next);
+  set(outlineExpandedAtom, [...base]);
 }
 
 export function setup(ctx: PanelContext): void {
+  views.clear();
   ++generation;
   workspaceId = null;
   contextWorkspaceId = null;
@@ -1065,6 +1294,8 @@ export function setup(ctx: PanelContext): void {
   setupRequestsDone = false;
   recheckedContextId = null;
   const epoch = ++setupEpoch;
+  clearTimeout(progressTimer);
+  set(slowLoadAtom, false);
   if (focusTimer) clearTimeout(focusTimer);
   focusTimer = null;
   clearPanelState();
@@ -1076,14 +1307,29 @@ export function setup(ctx: PanelContext): void {
           panelStale = true;
           return;
         }
-        scheduleRefresh();
+        const current = read(stateAtom);
+        const status = read(remoteStatusAtom);
+        if (
+          (status?.target === 'local' || (status?.target === 'remote' && status.phase === 'connected')) &&
+          current &&
+          event.state?.selection?.generation === current.selection.generation &&
+          event.state.selection.directory === current.selection.directory &&
+          !read(busyAtom)
+        ) {
+          ++refreshId;
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = null;
+          applyState(event.state, workspaceId);
+        } else {
+          scheduleRefresh();
+        }
       }
     })
   );
   ctx.subscriptions.push(
     plugin.on('texpane.editorLocation', (event: EditorLocationEvent) => {
       if (acceptsEditorLocation(event, workspaceId, selectedGeneration())) {
-        set(locationAtom, { file: event.file, line: event.line });
+        setCursorLocation({ file: event.file, line: event.line });
       }
     })
   );
@@ -1097,6 +1343,7 @@ export function setup(ctx: PanelContext): void {
       ++generation;
       ++refreshId;
       ++setupEpoch;
+      clearTimeout(progressTimer);
       cancelReadRetry();
       if (focusTimer) clearTimeout(focusTimer);
       focusTimer = null;
@@ -1112,11 +1359,8 @@ export function setup(ctx: PanelContext): void {
       }
     }
   });
-  void refreshPanel().then(() => {
-    if (epoch !== setupEpoch) return;
-    setupRequestsDone = true;
-    recheckMissingContext();
-  });
+  if (observedVisible) void initialRead(epoch);
+  else panelStale = true;
 }
 
 interface MainPicker {
@@ -1360,20 +1604,17 @@ function compileControls(state: PluginState, disabled: boolean, m: PanelMessages
 /** Everything scoped to the selected project: main file, settings, outline, word count, diagnostics. */
 function projectBody(state: PluginState, disabled: boolean, m: PanelMessages) {
   const c = state.compile;
-  const cursor = read(locationAtom);
   const outline = state.outline;
-  const selected = cursor ? currentSection(outline, cursor.file, cursor.line) : undefined;
-  const tree = outlineTree(outline);
-  const defaultExpanded = defaultOutlineExpanded(outline);
-  const storedExpanded = storedOutlineExpanded();
-  const validKeys = new Set(outline.map((_, index) => String(index)));
-  const expanded = (storedExpanded ?? defaultExpanded).filter(key => validKeys.has(key));
+  const selected = read(selectedSectionAtom);
+  const model = cachedOutline ?? buildOutline(outline);
+  const tree = model.tree;
+  const expanded = model.expandedKeys(read(outlineExpandedAtom));
   const toggleOutline = ({ key, expanded: open }: { key: string; expanded: boolean }) =>
     toggleOutlineItem(key, open);
   const jump = ({ key }: { key: string }) => {
     const item = outline[Number(key)];
     if (!item) return;
-    set(locationAtom, { file: item.file, line: item.line });
+    setCursorLocation({ file: item.file, line: item.line });
     void reveal(item.file, item.line);
   };
   const diagnostics = c.diagnostics;
@@ -1434,7 +1675,7 @@ function projectBody(state: PluginState, disabled: boolean, m: PanelMessages) {
             <Tree
               label={m.documentOutline}
               items={tree}
-              selected={selected ?? ''}
+              selected={selected}
               expanded={expanded}
               onToggle={toggleOutline}
               maxHeight="lg"
@@ -1487,6 +1728,45 @@ export default function Panel() {
   );
 }
 
+/** A remounted native panel can draw its usual rows immediately, with no stale values or actions. */
+function pendingProject(m: PanelMessages, layout: NonNullable<Layout>) {
+  const row = (label: string) =>
+    field(label, <Select label={label} labelHidden disabled options={[]} placeholder="—" />);
+  const header = (
+    <Row justify="between" align="center" gap="sm">
+      <Heading level={2}>TeXPane</Heading>
+      <IconButton size="sm" variant="ghost" icon="refresh" label={m.projectRescan} disabled />
+    </Row>
+  );
+  if (layout === 'empty' || layout === 'choose') {
+    return (
+      <Stack gap="lg">
+        {header}
+        {layout === 'empty' ? <EmptyState icon="folder" title={m.projectNone} /> : row(m.project)}
+      </Stack>
+    );
+  }
+  return (
+    <Stack gap="lg">
+      {header}
+      {layout === 'picker' && row(m.project)}
+      <Stack gap="lg">
+        <Text>{m.enableCompile}</Text>
+        {row(m.mainFile)}
+        {row(m.engine)}
+        {row(m.compileTiming)}
+        <Separator />
+        <Stack gap="xs">
+          <Collapsible title={m.outline} disabled open={false} />
+          <Collapsible title={m.wordCount} disabled open={false} />
+          <Collapsible title={m.diagnosticsTitle(0)} disabled open={false} />
+        </Stack>
+      </Stack>
+      {read(slowLoadAtom) && <Spinner label={m.loadingProject} />}
+    </Stack>
+  );
+}
+
 function panelContents() {
   const m = panelMessages(env.locale);
   if (visibleAtom) read(visibleAtom);
@@ -1506,7 +1786,7 @@ function panelContents() {
   const remoteIsRemote = Boolean(remote && remote.target === 'remote');
   const statusCode = remote && remote.target === 'remote' && typeof remote.code === 'string' ? remote.code : null;
   const errorCode = remoteError ?? statusCode;
-  const errorText = errorCode ? connectionCodeMessage(errorCode, m) : null;
+  const errorNotice = errorCode ? connectionError(errorCode, m) : null;
   const configFailure = errorCode === 'managed_invalid_alias';
   const connected = Boolean(remote && remote.target === 'remote' && remote.phase === 'connected');
   const reconnecting = Boolean(
@@ -1514,9 +1794,9 @@ function panelContents() {
   );
   const connecting = Boolean(remote && remote.target === 'remote' && remote.phase === 'connecting');
 
-  const retryBlock = errorText ? (
+  const retryBlock = errorNotice ? (
     <Stack gap="xs">
-      <Text tone="danger">{errorText}</Text>
+      {errorNotice}
       <Row gap="xs">
         <Button size="sm" variant="outline" onPress={retryManaged}>
           {m.retry}
@@ -1528,40 +1808,37 @@ function panelContents() {
   let remoteSection = null;
   if (remoteIsRemote && remote) {
     if (connected || reconnecting || connecting) {
+      const reconnectProgress = reconnecting ? <Spinner label={m.remoteReconnecting} /> : null;
       remoteSection = (
-        <Stack gap="xs">
-          <Row align="center" gap="sm">
-            {connected && (
-              <Text tone="success" size="xs">
-                ●
-              </Text>
-            )}
-            <Box grow minWidth={0}>
-              {connecting ? (
-                <Spinner label={m.remoteConnecting} />
-              ) : (
-                <Text weight="medium" truncate>
-                  {remote.environment ?? (connected ? m.remoteEnvironment : m.remoteReconnecting)}
-                </Text>
-              )}
-            </Box>
-            {remote.canDisconnect && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={remoteBusy || !remoteTargetToken}
-                onPress={() => void disconnectRemote()}
-              >
-                {m.remoteDisconnect}
-              </Button>
-            )}
-          </Row>
-          {reconnecting && remote.environment && (
-            <Text size="sm" muted>
-              {m.remoteReconnecting}
+        <Row align="center" gap="sm">
+          {connected && (
+            <Text tone="success" size="xs">
+              ●
             </Text>
           )}
-        </Stack>
+          <Box grow minWidth={0}>
+            {connecting ? (
+              <Spinner label={m.remoteConnecting} />
+            ) : reconnecting && !remote.environment ? (
+              reconnectProgress
+            ) : (
+              <Text weight="medium" truncate>
+                {remote.environment ?? m.remoteEnvironment}
+              </Text>
+            )}
+          </Box>
+          {remote.environment && reconnectProgress}
+          {remote.canDisconnect && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={remoteBusy || !remoteTargetToken}
+              onPress={() => void disconnectRemote()}
+            >
+              {m.remoteDisconnect}
+            </Button>
+          )}
+        </Row>
       );
     } else if (remote.canConnect && (managedChoices || managedCandidate)) {
       const busyLabel = managedBusy === 'connect' ? m.managedConnecting : m.managedInspecting;
@@ -1609,12 +1886,10 @@ function panelContents() {
               </Button>
             ) : null}
           </Row>
-          {!managedBusy &&
-            errorText &&
-            (!managedCandidate || configFailure ? retryBlock : <Text tone="danger">{errorText}</Text>)}
+          {!managedBusy && (!managedCandidate || configFailure ? retryBlock : errorNotice)}
         </Stack>
       );
-    } else if (remote.canConnect && (managedBusy === 'discover' || !errorText)) {
+    } else if (remote.canConnect && (managedBusy === 'discover' || !errorNotice)) {
       remoteSection = (
         <Row gap="sm" align="center" justify="between">
           <Spinner label={m.managedFinding} />
@@ -1631,12 +1906,14 @@ function panelContents() {
   }
 
   if (!state) {
+    const layout = read(layoutAtom);
+    if (layout && !remoteSection && !error && !remoteError) return pendingProject(m, layout);
     if (remoteSection) {
       return (
         <Stack gap="md">
           <Heading level={2}>TeXPane</Heading>
           {remoteSection}
-          {connected && !error && <Spinner label={m.loadingProject} />}
+          {connected && !error && read(slowLoadAtom) && <Spinner label={m.loadingProject} />}
           {error && connected && (
             <Stack gap="sm">
               <Text size="sm" muted>
@@ -1658,7 +1935,7 @@ function panelContents() {
             {error}
           </Callout>
         ) : (
-          <Spinner label={m.loadingProject} />
+          read(slowLoadAtom) && <Spinner label={m.loadingProject} />
         )}
         {error && (
           <Row gap="xs">
@@ -1682,6 +1959,7 @@ function panelContents() {
         variant="ghost"
         icon="refresh"
         label={m.projectRescan}
+        tooltip={selection.truncated ? `${m.projectRescan} · ${m.folderTruncated}` : m.projectRescan}
         disabled={disabled}
         onPress={() => {
           closeMainPicker();
@@ -1711,20 +1989,11 @@ function panelContents() {
   } else if (view.kind === 'empty') {
     projectSection = (
       <Stack gap="md">
-        <EmptyState
-          icon="folder"
-          title={m.projectNone}
-          description={state.hasFallbackFiles ? m.projectNoneHint : undefined}
-        />
+        <EmptyState icon="folder" title={m.projectNone} />
         {state.hasFallbackFiles && mainFileControl(state, disabled, m)}
       </Stack>
     );
   }
-  const truncatedHint = selection.truncated ? (
-    <Text size="xs" muted>
-      {m.folderTruncated}
-    </Text>
-  ) : null;
 
   return (
     <Stack gap="lg">
@@ -1743,7 +2012,6 @@ function panelContents() {
       )}
 
       {projectSection}
-      {truncatedHint}
       {hasProject && projectBody(state, disabled, m)}
     </Stack>
   );

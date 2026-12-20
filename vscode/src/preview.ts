@@ -26,6 +26,8 @@ export class TexPanePreview implements vscode.Disposable {
 
     const adapted: PreviewSession = {
       getPdfInfo: () => session.getPdfInfo(),
+      compile: () => session.enqueueCompile('manual'),
+      stop: () => session.stopCompile(),
       getState: () => {
         const state = session.getState();
         return {
@@ -62,6 +64,7 @@ export class TexPanePreview implements vscode.Disposable {
       panel.webview.html = buildPreviewHtml({
         cspSource: panel.webview.cspSource,
         nonce,
+        assetsUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'pdf-assets.js')).toString(),
         scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'preview.js')).toString(),
         styleUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(distUri, 'preview.css')).toString(),
         locale,

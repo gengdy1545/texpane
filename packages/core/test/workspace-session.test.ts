@@ -802,9 +802,7 @@ describe('WorkspaceSession nested project main filtering', () => {
       expect(state.mainFile).toBeNull();
       expect(state.sourceFiles).toEqual(['appendix/main.tex', 'appendix/sections/part.tex']);
       expect((await session.current!.readFile('appendix/sections/part.tex')).content).toContain('Nested section');
-      await expect(
-        session.current!.saveFile('appendix/sections/part.tex', '\\section{Edited}\n')
-      ).resolves.toMatchObject({ path: 'appendix/sections/part.tex' });
+      await writeText(workspace, 'appendix/sections/part.tex', '\\section{Edited}\n');
       expect((await session.current!.readFile('appendix/sections/part.tex')).content).toContain('Edited');
     } finally {
       await session.close();
@@ -956,7 +954,6 @@ describe('WorkspaceSession root identity pinning', () => {
       await fs.symlink(path.join(workspace, 'b'), path.join(workspace, 'a'));
 
       await expect(child.readFile('main.tex')).rejects.toMatchObject({ code: 'symlink' });
-      await expect(child.saveFile('main.tex', 'hacked')).rejects.toMatchObject({ code: 'symlink' });
       await expect(child.updateConfig({ trusted: true })).rejects.toMatchObject({ code: 'symlink' });
       let compileError: unknown;
       try {

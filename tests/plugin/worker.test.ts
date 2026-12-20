@@ -584,7 +584,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","launchUrl":"http://127.0.0.1:${port}/#token=${token}","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -809,7 +809,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","launchUrl":"http://127.0.0.1:${port}/#token=${token}","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -941,7 +941,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${server.port}/","launchUrl":"http://127.0.0.1:${server.port}/#token=${token}","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${server.port}/","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -1312,6 +1312,61 @@ esac
     expect(openCalls).toHaveLength(openCount);
   });
 
+  it('serves warm panel reads without cloning the project tree and updates from session events', async () => {
+    const read = () => call('texpane.remoteStatus', { includeLocalState: true });
+    const initial = (await read()).localState;
+    const full = vi.spyOn(WorkspaceSession.prototype, 'getState');
+    try {
+      for (let i = 0; i < 5; i++) expect((await read()).localState).toEqual(initial);
+      expect(full).not.toHaveBeenCalled();
+      const engine = initial.config.engine === 'lualatex' ? 'pdflatex' : 'lualatex';
+      await call('texpane.updateConfig', { engine, generation: initial.selection.generation });
+      full.mockClear();
+      expect((await read()).localState.config.engine).toBe(engine);
+      expect(full).not.toHaveBeenCalled();
+    } finally {
+      full.mockRestore();
+    }
+  });
+
+  it('starts the sidebar inventory before the focused context returns, and scopes both to the same read', async () => {
+    await ensureSelected();
+    let release!: () => void;
+    const context = new Promise<{ workspaceId: string }>(resolve => {
+      release = () => resolve({ workspaceId: 'ws-1' });
+    });
+    const host = vi.spyOn(orca.host, 'call').mockImplementationOnce(() => context);
+    try {
+      const pending = call('texpane.remoteStatus', { includeLocalState: true });
+      expect(host.mock.calls.map(([method]) => method)).toEqual(['workspace.readContext', 'workspace.list']);
+      release();
+      expect(await pending).toMatchObject({ localState: { workspaceId: 'ws-1' } });
+      activeWorkspaceId = null;
+      expect(await call('texpane.remoteStatus', { includeLocalState: true })).toMatchObject({
+        target: 'none',
+        code: 'no_workspace'
+      });
+    } finally {
+      release();
+      host.mockRestore();
+    }
+  });
+
+  it('returns a scoped local panel snapshot in one lookup and never carries it to an SSH row', async () => {
+    const state = await ensureSelected();
+    const host = vi.spyOn(orca.host, 'call');
+    const snapshot = await call('texpane.remoteStatus', { includeLocalState: true });
+    expect(snapshot).toMatchObject({ target: 'local', focusedWorkspaceId: 'ws-1', localState: state });
+    expect(host.mock.calls.filter(([method]) => method === 'workspace.list')).toHaveLength(1);
+    expect(host.mock.calls.filter(([method]) => method === 'workspace.readContext')).toHaveLength(1);
+    expect(await call('texpane.remoteStatus')).not.toHaveProperty('localState');
+    workspaces[0].hostId = 'ssh:build-box';
+    const remote = await call('texpane.remoteStatus', { includeLocalState: true });
+    expect(remote).toMatchObject({ target: 'remote', focusedWorkspaceId: 'ws-1' });
+    expect(remote).not.toHaveProperty('localState');
+    expect(await call('texpane.remoteStatus')).not.toHaveProperty('focusedWorkspaceId');
+  });
+
   it('performs forward sync, reverse sync and cross-file editor opens', async () => {
     await expect(
       call('texpane.forwardSync', { workspaceId: 'ws-1', file: 'main.tex', line: 4, column: 2 })
@@ -1373,6 +1428,54 @@ esac
     await expect(
       call('texpane.reverseSync', { workspaceId: 'ws-1', page: 1, x: Number.NaN, y: 1 })
     ).rejects.toMatchObject({ code: 'invalid_params' });
+  });
+
+  it('hands off only the latest jump and its viewport, even when SyncTeX completes out of order', async () => {
+    const { pdf, selection } = await compileAndWait();
+    const { generation } = selection;
+    const preview = {
+      rev: pdf.rev,
+      split: 39,
+      viewport: { anchor: { page: 2, fraction: 0.42 }, zoom: 1.5, zoomMode: 'custom', scrollLeft: 8 }
+    };
+    const input = { workspaceId: 'ws-1', generation, sourceFile: 'main.tex', rev: pdf.rev, page: 2, x: 20, y: 30 };
+    const hit = { file: 'sections/a.tex', line: 2, column: 3 };
+    let finish!: () => void;
+    vi.spyOn(ProjectSession.prototype, 'reverseSync')
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finish = () => resolve(hit);
+          })
+      )
+      .mockResolvedValue(hit);
+    const slow = call('texpane.reverseSync', input);
+    await waitFor(() => !!finish, 2000);
+    const latest = await call('texpane.reverseSync', {
+      ...input,
+      x: 25,
+      preview: { ...preview, extra: 'ignore' }
+    });
+    finish();
+    await expect(slow).rejects.toMatchObject({ code: 'cancelled' });
+    expect(openCalls).toEqual([{ workspaceId: 'ws-1', path: hit.file }]);
+    expect(latest.target.preview).toEqual(preview);
+    expect(latest.target.jumpId).toBeGreaterThan(0);
+    const consume = { workspaceId: 'ws-1', generation, path: hit.file };
+    expect(await call('texpane.consumeGoto', { ...consume, jumpId: latest.target.jumpId - 1 })).toBeNull();
+    const init = await call('texpane.editorInit', {
+      workspaceId: 'ws-1',
+      fingerprint: computeFingerprint(SECTION_TEX)
+    });
+    expect(init.pendingGoto).toEqual(latest.target);
+    expect(await call('texpane.consumeGoto', consume)).toBeNull();
+    await expect(call('texpane.reverseSync', { ...input, generation: generation + 1 })).rejects.toMatchObject({
+      code: 'stale_selection'
+    });
+    await expect(callRemote('texpane.reverseSync', input, { signal: AbortSignal.abort() })).rejects.toMatchObject({
+      code: 'cancelled'
+    });
+    expect(openCalls).toHaveLength(1);
   });
 
   it('delivers an in-file reverse jump only to its caller and rejects stale PDF coordinates', async () => {
@@ -1466,17 +1569,30 @@ esac
     await expect(count('file')).rejects.toMatchObject({ code: 'unbound_document' });
     const project = await count('project');
     expect(project.stats.words.body).toEqual({ en: 1, zh: 0 });
-    expect(project.texcount).toBeUndefined();
+    expect(Object.keys(project).sort()).toEqual(['notices', 'sections', 'stats']);
     const location = { workspaceId, generation, file: 'sections/a.tex', line: 2 };
     const selection = selectionInfo({
       getSelectionRange: () => ({ from: 2, to: 18 }),
       getSelectedText: () => 'Selected words 中文'
     });
     expect(JSON.stringify(selection)).not.toContain('Selected');
-    await call('texpane.editorLocation', { ...location, ...selection });
+    const token = { ...location, selectionId: '12-34-56-78' };
+    await call('texpane.editorLocation', token);
+    await call('texpane.editorLocation', token);
     expect((await count('file')).stats.words.headings.en).toEqual(2);
+    expect(posts.filter(p => p.event === 'texpane.editorLocation')).toEqual([
+      { event: 'texpane.editorLocation', payload: location }
+    ]);
+    const requests = () => posts.filter(p => p.event === 'texpane.selectionRequested');
+    expect(requests()).toHaveLength(0);
+    const pending = count('selection');
+    await waitFor(() => requests().length > 0, 1000);
+    expect(requests()).toEqual([{ event: 'texpane.selectionRequested', payload: token }]);
+    await call('texpane.editorLocation', { ...token, selectionId: '45', selection: emptyStats() });
+    await call('texpane.editorLocation', { ...token, ...selection });
+    expect((await pending).stats.words.body).toEqual({ en: 2, zh: 2 });
     expect((await count('selection')).stats.words.body).toEqual({ en: 2, zh: 2 });
-    expect(posts.at(-1)).toEqual({ event: 'texpane.editorLocation', payload: location });
+    expect(requests()).toHaveLength(1);
     const state = await call('texpane.getState', { workspaceId });
     expect(state.editorLocation).toEqual({ file: location.file, line: 2 });
     expect(state.compile.runCount).toEqual(0);
@@ -1492,7 +1608,13 @@ esac
     await expect(call('texpane.editorLocation', { ...location, selection: bad })).rejects.toMatchObject({
       code: 'invalid_params'
     });
+    const next = { ...token, selectionId: '78-90' };
+    await call('texpane.editorLocation', next);
+    const stale = expect(count('selection')).rejects.toMatchObject({ code: 'no_selection' });
+    await waitFor(() => requests().length === 2, 1000);
     await call('texpane.editorLocation', { ...location, selection: null });
+    await stale;
+    await call('texpane.editorLocation', { ...next, ...selection });
     await expect(count('selection')).rejects.toMatchObject({ code: 'no_selection' });
     await expect(count('selection')).rejects.toThrow('Select some text');
     const tooLarge = selectionInfo({
@@ -1869,6 +1991,32 @@ esac
     ).rejects.toMatchObject({ code: 'stale_selection' });
     const unchanged = await call('texpane.getState', { workspaceId: 'ws-2' });
     expect(unchanged.selection).toMatchObject({ directory: 'a', generation: 2 });
+  });
+
+  it('keeps an identical document pinned across A to B to A without consuming B jumps', async () => {
+    const project = path.join(tmp, 'duplicates');
+    const content = '\\documentclass{article}\n\\begin{document}Same\\end{document}\n';
+    for (const dir of ['a', 'b']) await writeText(project, dir + '/main.tex', content);
+    const workspaceId = 'ws-duplicates';
+    workspaces.push({ id: workspaceId, kind: 'folder', path: project, name: 'duplicates', hostId: 'local' });
+    activeWorkspaceId = workspaceId;
+    const input = { workspaceId, fingerprint: computeFingerprint(content) };
+    const select = (directory: string, generation: number) =>
+      call('texpane.selectProject', { workspaceId, directory, generation });
+    await call('texpane.getState', { workspaceId });
+    await select('a', 1);
+    expect(await call('texpane.editorInit', input)).toMatchObject({ match: 'unique', path: 'main.tex' });
+    const pinned = { ...input, expectedPath: 'a/main.tex' };
+    await select('b', 2);
+    await call('texpane.reveal', { workspaceId, generation: 3, file: 'main.tex', line: 2, column: 0 });
+    expect(await call('texpane.editorInit', pinned)).toMatchObject({
+      match: 'none',
+      path: null,
+      pendingGoto: null
+    });
+    expect(await call('texpane.editorInit', input)).toMatchObject({ match: 'unique', pendingGoto: { line: 2 } });
+    await select('a', 3);
+    expect(await call('texpane.editorInit', pinned)).toMatchObject({ match: 'unique', path: 'main.tex' });
   });
 
   it('selects nested projects, prefixes editor.open once and clears stale state across A to B to A', async () => {

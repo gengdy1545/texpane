@@ -40,6 +40,15 @@ describe('latexmk arguments', () => {
 });
 
 describe('findExecutable', () => {
+  it('resolves Windows TeX executables on a semicolon-separated PATH', async () => {
+    for (const name of ['latexmk', 'pdflatex', 'synctex']) {
+      const exe = path.join(tmp, name + '.exe');
+      await fs.writeFile(exe, 'fixture', { mode: 0o755 });
+      expect(await findExecutable(name, 'missing;' + tmp, 'win32')).toBe(exe);
+      expect(await findExecutable(name + '.exe', tmp, 'win32')).toBe(exe);
+    }
+  });
+
   it('finds an executable without using a shell', async () => {
     const bin = path.join(tmp, 'bin');
     await fs.mkdir(bin, { recursive: true });

@@ -1,23 +1,14 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  MAX_REVISION_RANGE_BYTES,
-  ProjectError,
-  sha256Hex,
-  type ProjectSession,
-  type WorkspaceSession
-} from '@texpane/core';
+import { MAX_REVISION_RANGE_BYTES, ProjectError, sha256Hex, type WorkspaceSession } from '@texpane/core';
 import { startTexPaneServer, TexPaneServer, type TexPaneServerInfo } from '../src/server.js';
 import { makeTempDir, removeDir, waitFor, writeText } from '../../../tests/helpers/fs.js';
 
 let tmp: string;
 let root: string;
 let stateDir: string;
-let staticDir: string;
 let binDir: string;
 let server: TexPaneServer | null = null;
 let info: TexPaneServerInfo;
@@ -64,19 +55,10 @@ fi
   );
 }
 
-async function setupStatic(): Promise<void> {
-  staticDir = path.join(tmp, 'web');
-  await writeText(staticDir, 'index.html', '<!doctype html><title>TeXPane test</title>');
-  await writeText(staticDir, 'app.js', 'console.log("app");');
-  await writeText(staticDir, 'pdf-assets/standard_fonts/a.pfb', 'font');
-  await writeText(staticDir, 'secret.txt', 'nope');
-}
-
 async function start(extra: Record<string, unknown> = {}): Promise<TexPaneServerInfo> {
   const started = await startTexPaneServer({
     projectRoot: root,
     stateDir,
-    staticDir,
     token: TOKEN,
     watch: false,
     port: 0,
@@ -98,20 +80,6 @@ function mutationHeaders(extra: Record<string, string> = {}): Record<string, str
     'Content-Type': 'application/json',
     ...extra
   };
-}
-
-async function login(): Promise<string> {
-  const res = await fetch(`${info.url}api/auth`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-TexPane-Request': '1' },
-    body: JSON.stringify({ token: TOKEN })
-  });
-  expect(res.status).toBe(200);
-  const cookie = res.headers.get('set-cookie') ?? '';
-  expect(cookie).toContain('texpane_session=');
-  expect(cookie.toLowerCase()).toContain('httponly');
-  expect(cookie.toLowerCase()).toContain('samesite=strict');
-  return cookie.split(';')[0]!;
 }
 
 function rawRequest(
@@ -151,7 +119,6 @@ beforeEach(async () => {
   await writeText(root, '.git/config.tex', 'secret');
   await writeText(root, 'notes.txt', 'not source');
   await setupTools();
-  await setupStatic();
   oldPath = process.env.PATH;
   process.env.PATH = `${binDir}:${oldPath}`;
 });
@@ -170,42 +137,42 @@ describe('TexPaneServer security', () => {
     expect(() => new TexPaneServer({ projectRoot: root, stateDir, host: '0.0.0.0' })).toThrow(/loopback/);
   });
 
-  it('requires authentication for API and accepts cookie or bearer token', async () => {
+  it('accepts only the worker bearer token and keeps credentials out of responses', async () => {
     await start();
-    let res = await fetch(`${info.url}api/state`);
-    expect(res.status).toBe(401);
-    res = await fetch(`${info.url}api/state`, { headers: { Authorization: 'Bearer wrong' } });
-    expect(res.status).toBe(401);
-
-    res = await fetch(`${info.url}api/state`, { headers: authHeaders() });
-    expect(res.status).toBe(200);
-    const state = (await res.json()) as { mainFile: string; trusted: boolean };
-    expect(state.mainFile).toBe('main.tex');
-    expect(state.trusted).toBe(false);
-
-    const cookie = await login();
-    res = await fetch(`${info.url}api/state`, { headers: { Cookie: cookie } });
-    expect(res.status).toBe(200);
-
-    res = await fetch(`${info.url}api/logout`, {
-      method: 'POST',
-      headers: { Cookie: cookie, 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
-      body: '{}'
-    });
-    expect(res.status).toBe(200);
-    res = await fetch(`${info.url}api/state`, { headers: { Cookie: cookie } });
-    expect(res.status).toBe(401);
+    const health = await fetch(info.url + 'api/health');
+    expect(await health.json()).toMatchObject({ ok: true, auth: false });
+    const invalidHeaders: Record<string, string>[] = [
+      {},
+      { Authorization: 'Bearer wrong' },
+      { Cookie: 'token=' + TOKEN },
+      { 'X-TeXPane-Token': TOKEN }
+    ];
+    for (const headers of invalidHeaders) {
+      const res = await fetch(info.url + 'api/state', { headers });
+      expect(res.status).toBe(401);
+      expect(res.headers.has('set-cookie')).toBe(false);
+    }
+    const state = await fetch(info.url + 'api/state', { headers: authHeaders() });
+    expect(state.status).toBe(200);
+    expect(state.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(state.headers.get('cache-control')).toBe('no-store');
+    expect(await state.text()).not.toContain(TOKEN);
   });
 
-  it('rejects wrong token without setting a cookie', async () => {
+  it('exposes no web UI, session exchange or static assets', async () => {
     await start();
-    const res = await fetch(`${info.url}api/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: 'nope' })
-    });
-    expect(res.status).toBe(401);
-    expect(res.headers.get('set-cookie')).toBeNull();
+    for (const file of ['', 'index.html', 'app.js', 'pdf-assets/standard_fonts/a.pfb', 'api/config']) {
+      expect((await fetch(info.url + file, { headers: authHeaders() })).status).toBe(404);
+    }
+    for (const endpoint of ['api/auth', 'api/logout']) {
+      const res = await fetch(info.url + endpoint, {
+        method: 'POST',
+        headers: mutationHeaders(),
+        body: JSON.stringify({ token: TOKEN })
+      });
+      expect(res.status).toBe(404);
+      expect(res.headers.has('set-cookie')).toBe(false);
+    }
   });
 
   it('validates Host, Origin, Sec-Fetch-Site, request header and content type', async () => {
@@ -254,13 +221,18 @@ describe('TexPaneServer security', () => {
 
     res = await fetch(`${info.url}api/config`, {
       method: 'PATCH',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'text/plain' },
+      headers: {
+        ...authHeaders(),
+        'X-TexPane-Request': '1',
+        'X-TexPane-Generation': '1',
+        'Content-Type': 'text/plain'
+      },
       body: JSON.stringify({ trusted: true })
     });
     expect(res.status).toBe(415);
   });
 
-  it('restricts file access to allowed project paths and writes', async () => {
+  it('restricts file reads to project paths and leaves writes to Orca', async () => {
     await start();
     let res = await fetch(`${info.url}api/file?path=sections/a.tex`, { headers: authHeaders() });
     expect(res.status).toBe(200);
@@ -273,58 +245,31 @@ describe('TexPaneServer security', () => {
       expect([400, 403, 404]).toContain(res.status);
       expect(JSON.stringify(await res.json())).not.toContain('secret');
     }
-
-    // Conflict returns 409 with current disk content.
     await writeText(root, 'sections/a.tex', '\\section{Part}\nexternal change\n');
     res = await fetch(`${info.url}api/file`, {
       method: 'PUT',
       headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: 'sections/a.tex', content: 'mine', expectedHash: file.hash })
     });
-    expect(res.status).toBe(409);
-    const conflict = (await res.json()) as { currentContent: string; error: { code: string } };
-    expect(conflict.currentContent).toContain('external change');
-    expect(conflict.error.code).toBe('conflict');
-  });
 
-  it('serves only whitelisted static files and PDF assets, with security headers', async () => {
-    await start();
-    let res = await fetch(`${info.url}index.html`);
-    expect(res.status).toBe(200);
-    const csp = res.headers.get('content-security-policy') ?? '';
-    expect(csp).toContain("default-src 'self'");
-    expect(csp).toContain("script-src 'self'");
-    expect(csp).toContain("style-src 'self' 'unsafe-inline'");
-    expect(csp).not.toContain("'unsafe-eval'");
-    expect(res.headers.get('x-frame-options')).toBe('DENY');
-    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
-
-    res = await fetch(`${info.url}secret.txt`);
-    expect(res.status).toBe(404);
-    res = await fetch(`${info.url}pdf-assets/standard_fonts/a.pfb`);
-    expect(res.status).toBe(200);
-    res = await fetch(`${info.url}pdf-assets/../secret.txt`);
-    expect(res.status).toBe(404);
-    res = await fetch(`${info.url}pdf-assets/%2e%2e/secret.txt`);
-    expect(res.status).toBe(404);
-    res = await fetch(`${info.url}pdf-assets/standard_fonts/..%2F..%2F..%2Fsecret.txt`);
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(403);
+    expect(await fs.readFile(path.join(root, 'sections/a.tex'), 'utf8')).toContain('external change');
   });
 });
 
 describe('TexPaneServer workflow', () => {
-  it('trusts, compiles, serves the PDF revision and SyncTeX endpoints', async () => {
+  it('trusts, compiles, exposes revision metadata and SyncTeX', async () => {
     await start();
     let res = await fetch(`${info.url}api/compile`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: '{}'
     });
     expect(res.status).toBe(409); // not trusted
 
     res = await fetch(`${info.url}api/config`, {
       method: 'PATCH',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ trusted: true, compileMode: 'manual', engine: 'xelatex' })
     });
     expect(res.status).toBe(200);
@@ -336,14 +281,10 @@ describe('TexPaneServer workflow', () => {
     expect(patched.config.trusted).toBe(true);
     expect(patched.state.config.engine).toBe('xelatex');
     expect(patched.state).not.toHaveProperty('effective');
-    const response = await fetch(`${info.url}api/config`, { headers: authHeaders() });
-    expect(response.status).toBe(200);
-    const resolved = (await response.json()) as { command: string[] };
-    expect(resolved.command).toContain('-xelatex');
 
     res = await fetch(`${info.url}api/compile`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: '{}'
     });
     expect(res.status).toBe(202);
@@ -353,20 +294,17 @@ describe('TexPaneServer workflow', () => {
       return state.compile.status === 'success' && state.pdf !== null;
     }, 5000);
     const stateRes = await fetch(`${info.url}api/state`, { headers: authHeaders() });
-    const state = (await stateRes.json()) as { pdf: { rev: string; url: string; hasSynctex: boolean } };
-    expect(state.pdf.url).toBe(`/api/pdf/${state.pdf.rev}`);
+    const state = (await stateRes.json()) as { pdf: { rev: string; hasSynctex: boolean } };
+    expect(state.pdf).not.toHaveProperty('url');
     expect(state.pdf.hasSynctex).toBe(true);
-
-    res = await fetch(`${info.url}${state.pdf.url.replace(/^\//, '')}`, { headers: authHeaders() });
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toBe('application/pdf');
-    expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    res = await fetch(info.url + 'api/pdf/' + state.pdf.rev, { headers: authHeaders() });
+    expect(res.status).toBe(404);
     res = await fetch(`${info.url}api/pdf/../../etc/passwd`, { headers: authHeaders() });
     expect(res.status).toBe(404);
 
     res = await fetch(`${info.url}api/sync/forward`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ file: 'main.tex', line: 3, column: 0 })
     });
     expect(res.status).toBe(200);
@@ -377,7 +315,7 @@ describe('TexPaneServer workflow', () => {
 
     res = await fetch(`${info.url}api/sync/reverse`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ page: 1, x: 100, y: 200 })
     });
     expect(res.status).toBe(200);
@@ -386,7 +324,7 @@ describe('TexPaneServer workflow', () => {
 
     res = await fetch(`${info.url}api/sync/forward`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ file: '../evil.tex', line: 3 })
     });
     expect(res.status).toBe(400);
@@ -396,12 +334,12 @@ describe('TexPaneServer workflow', () => {
     await start();
     await fetch(`${info.url}api/config`, {
       method: 'PATCH',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ trusted: true, compileMode: 'manual' })
     });
     await fetch(`${info.url}api/compile`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: '{}'
     });
     await waitFor(async () => {
@@ -438,7 +376,7 @@ describe('TexPaneServer workflow', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ rev, offset: 25, size: 17, length: 0, base64: '' });
 
-    const session = (server as unknown as { session: ProjectSession }).session;
+    const session = (server as unknown as { workspaceSession: WorkspaceSession }).workspaceSession.current!;
     const emptyBeforeEof = vi
       .spyOn(session, 'readRevisionRange')
       .mockResolvedValueOnce({ bytes: Buffer.alloc(0), size: 17, offset: 0 });
@@ -465,20 +403,20 @@ describe('TexPaneServer workflow', () => {
 
     res = await fetch(`${info.url}api/sync/forward`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ file: 'main.tex', line: 3, rev })
     });
     expect(res.status).toBe(200);
     res = await fetch(`${info.url}api/sync/forward`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ file: 'main.tex', line: 3, rev: 'stale-rev' })
     });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe('stale_revision');
     res = await fetch(`${info.url}api/sync/reverse`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ page: 1, x: 100, y: 200, rev: 'stale-rev' })
     });
     expect(res.status).toBe(409);
@@ -487,7 +425,7 @@ describe('TexPaneServer workflow', () => {
 
   it('rechecks PDF revision after in-flight SyncTeX and chunk lookups settle', async () => {
     await start();
-    const headers = { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' };
+    const headers = mutationHeaders({ 'X-TexPane-Generation': '1' });
     await fetch(`${info.url}api/config`, {
       method: 'PATCH',
       headers,
@@ -499,7 +437,7 @@ describe('TexPaneServer workflow', () => {
       const state = (await response.json()) as { compile: { status: string }; pdf: { rev: string } | null };
       return state.compile.status === 'success' && state.pdf !== null;
     }, 5000);
-    const session = (server as unknown as { session: ProjectSession }).session;
+    const session = (server as unknown as { workspaceSession: WorkspaceSession }).workspaceSession.current!;
     const compileAgain = async (): Promise<void> => {
       const before = session.getPdfInfo()?.rev;
       session.enqueueCompile('manual');
@@ -636,12 +574,7 @@ describe('TexPaneServer workflow', () => {
     await writeText(root, 'later.tex', '\\section{Later}\nText\n');
     res = await fetch(`${info.url}api/state`, { headers: authHeaders() });
     expect(((await res.json()) as { sourceFiles: string[] }).sourceFiles).not.toContain('later.tex');
-    const mutationHeaders = {
-      ...authHeaders(),
-      'X-TexPane-Request': '1',
-      'Content-Type': 'application/json'
-    };
-    res = await fetch(`${info.url}api/refresh`, { method: 'POST', headers: mutationHeaders, body: '{}' });
+    res = await fetch(`${info.url}api/refresh`, { method: 'POST', headers: mutationHeaders(), body: '{}' });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { state: { sourceFiles: string[] } }).state.sourceFiles).toContain('later.tex');
     res = await fetch(`${info.url}api/refresh`, {
@@ -654,7 +587,7 @@ describe('TexPaneServer workflow', () => {
 
   it('counts project and file words through the authenticated server counter', async () => {
     await start();
-    const headers = { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' };
+    const headers = mutationHeaders({ 'X-TexPane-Generation': '1' });
     let res = await fetch(`${info.url}api/word-count`, {
       method: 'POST',
       headers,
@@ -733,12 +666,12 @@ describe('TexPaneServer workflow', () => {
 
     await fetch(`${info.url}api/config`, {
       method: 'PATCH',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: JSON.stringify({ trusted: true, compileMode: 'manual' })
     });
     await fetch(`${info.url}api/compile`, {
       method: 'POST',
-      headers: { ...authHeaders(), 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
+      headers: mutationHeaders({ 'X-TexPane-Generation': '1' }),
       body: '{}'
     });
     await waitFor(async () => {
@@ -749,7 +682,7 @@ describe('TexPaneServer workflow', () => {
   });
 });
 
-describe('TexPaneServer workspace mode', () => {
+describe('TexPaneServer project selection', () => {
   async function makeWorkspace(projects: string[] = ['proj-a', 'proj-b']): Promise<string> {
     const workspace = path.join(tmp, 'workspace');
     for (const dir of projects) {
@@ -816,20 +749,9 @@ describe('TexPaneServer workspace mode', () => {
     return { events, cancel: () => void reader.cancel().catch(() => undefined) };
   }
 
-  it('starts a standalone server without workspace selection', async () => {
-    await start();
-    const res = await fetch(`${info.url}api/state`, { headers: authHeaders() });
-    expect(res.status).toBe(200);
-    const state = (await res.json()) as Record<string, unknown>;
-    expect(state).not.toHaveProperty('selection');
-    const select = await postJson('/api/select-project', { directory: '.', generation: 1 });
-    expect(select.status).toBe(409);
-    expect(select.data.error).toMatchObject({ code: 'workspace_required' });
-  });
-
   it('switches workspace projects with root, trust and selection isolation', async () => {
     const workspace = await makeWorkspace();
-    await start({ projectRoot: workspace, workspace: true });
+    await start({ projectRoot: workspace });
 
     let res = await fetch(`${info.url}api/state`, { headers: authHeaders() });
     expect(res.status).toBe(200);
@@ -860,9 +782,6 @@ describe('TexPaneServer workspace mode', () => {
 
     // No selection: project-scoped endpoints fail cleanly without touching any project.
     res = await fetch(`${info.url}api/file?path=main.tex`, { headers: authHeaders() });
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('no_project');
-    res = await fetch(`${info.url}api/config`, { headers: authHeaders() });
     expect(res.status).toBe(409);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe('no_project');
     res = await fetch(`${info.url}api/log`, { headers: authHeaders() });
@@ -981,7 +900,7 @@ describe('TexPaneServer workspace mode', () => {
 
   it('auto-selects a single discovered project without a generation bump', async () => {
     const workspace = await makeWorkspace(['proj-a']);
-    await start({ projectRoot: workspace, workspace: true });
+    await start({ projectRoot: workspace });
     const res = await fetch(`${info.url}api/state`, { headers: authHeaders() });
     const state = (await res.json()) as {
       projectRoot: string;
@@ -1001,7 +920,7 @@ describe('TexPaneServer workspace mode', () => {
 
   it('rejects malformed, stale and concurrent project selections', async () => {
     const workspace = await makeWorkspace();
-    await start({ projectRoot: workspace, workspace: true });
+    await start({ projectRoot: workspace });
 
     // POST guards: authentication, mutation header, content type and method.
     let guarded = await postJson(
@@ -1104,7 +1023,7 @@ describe('TexPaneServer workspace mode', () => {
 
   it('enforces project generation before workspace mutations and disables file writes', async () => {
     const workspace = await makeWorkspace();
-    await start({ projectRoot: workspace, workspace: true });
+    await start({ projectRoot: workspace });
 
     let selected = await postJson('/api/select-project', { directory: 'proj-a', generation: 1 });
     expect(selected.status).toBe(200);
@@ -1205,7 +1124,7 @@ describe('TexPaneServer workspace mode', () => {
     expect(state.compile).toMatchObject({ status: 'idle', running: false, runCount: 0, pdfRev: null });
     expect(state.pdf).toBeNull();
 
-    // File writes are disabled in workspace mode; project sources stay untouched.
+    // Only Orca owns file writes. Project sources stay untouched.
     const sourceBefore = await fs.readFile(path.join(workspace, 'proj-b', 'only-proj-b.tex'), 'utf8');
     res = await fetch(`${info.url}api/file`, {
       method: 'PUT',
@@ -1246,7 +1165,7 @@ describe('TexPaneServer workspace mode', () => {
 
   it('streams workspace state transitions over SSE without relaying old project events', async () => {
     const workspace = await makeWorkspace();
-    await start({ projectRoot: workspace, workspace: true });
+    await start({ projectRoot: workspace, watch: true });
     const controller = new AbortController();
     const res = await fetch(`${info.url}api/events`, {
       headers: authHeaders(),
@@ -1364,7 +1283,7 @@ describe('TexPaneServer workspace mode', () => {
       ).toBe(false);
 
       // Current-child events still stream with project-relative paths.
-      await workspaceSession.current!.saveFile('only-proj-b.tex', '\\section{Updated B}\n');
+      await writeText(workspace, 'proj-b/only-proj-b.tex', '\\section{Updated B}\n');
       await waitFor(
         () =>
           stream.events.some(
@@ -1376,191 +1295,5 @@ describe('TexPaneServer workspace mode', () => {
       stream.cancel();
       controller.abort();
     }
-  });
-});
-
-describe('launch URL token lifecycle', () => {
-  it('keeps the token only in the #token fragment and off query/network paths', async () => {
-    await start();
-    const launch = server!.launchUrl();
-    const parsed = new URL(launch);
-    expect(parsed.origin).toBe(`http://127.0.0.1:${info.port}`);
-    expect(parsed.pathname).toBe('/');
-    expect(parsed.search).toBe('');
-    expect(parsed.hash).toBe(`#token=${encodeURIComponent(TOKEN)}`);
-    expect(launch).not.toContain('?');
-    expect(info.url).toBe(`http://127.0.0.1:${info.port}/`);
-    expect(info.url).not.toContain(TOKEN);
-    expect(server!.url).not.toContain(TOKEN);
-
-    // Static entry, health response and error bodies must not reflect the launch token.
-    let res = await fetch(info.url);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
-    expect(await res.text()).not.toContain(TOKEN);
-
-    res = await fetch(`${info.url}api/health`);
-    expect(res.status).toBe(200);
-    const healthText = await res.text();
-    expect(healthText).not.toContain(TOKEN);
-    expect(JSON.parse(healthText)).toMatchObject({ ok: true, name: 'texpane', protocol: 2, auth: false });
-
-    // The token is not accepted from a query parameter on normal network paths.
-    res = await fetch(`${info.url}api/state?token=${encodeURIComponent(TOKEN)}`);
-    expect(res.status).toBe(401);
-    expect(await res.text()).not.toContain(TOKEN);
-
-    // The web app reads the fragment and exchanges it once for an HttpOnly SameSite=Strict cookie.
-    const fragmentToken = decodeURIComponent(new URL(launch).hash.slice('#token='.length));
-    expect(fragmentToken).toBe(TOKEN);
-    res = await fetch(`${info.url}api/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TexPane-Request': '1' },
-      body: JSON.stringify({ token: fragmentToken })
-    });
-    expect(res.status).toBe(200);
-    const setCookie = res.headers.get('set-cookie') ?? '';
-    expect(setCookie).toContain('texpane_session=');
-    expect(setCookie.toLowerCase()).toContain('httponly');
-    expect(setCookie.toLowerCase()).toContain('samesite=strict');
-    expect(setCookie).toContain('Path=/');
-    expect(setCookie).toContain('Max-Age=43200');
-    const cookie = setCookie.split(';')[0]!;
-    res = await fetch(`${info.url}api/state`, { headers: { Cookie: cookie } });
-    expect(res.status).toBe(200);
-    expect(await res.text()).not.toContain(TOKEN);
-
-    // Logout invalidates the cookie, but the launch token stays valid for this server process.
-    res = await fetch(`${info.url}api/logout`, {
-      method: 'POST',
-      headers: { Cookie: cookie, 'X-TexPane-Request': '1', 'Content-Type': 'application/json' },
-      body: '{}'
-    });
-    expect(res.status).toBe(200);
-    res = await fetch(`${info.url}api/state`, { headers: { Cookie: cookie } });
-    expect(res.status).toBe(401);
-    res = await fetch(`${info.url}api/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TexPane-Request': '1' },
-      body: JSON.stringify({ token: fragmentToken })
-    });
-    expect(res.status).toBe(200);
-  });
-
-  it('percent-encodes arbitrary launch tokens inside the fragment only', async () => {
-    const weird = 'a+b/c= &?';
-    await start({ token: weird });
-    const launch = server!.launchUrl();
-    expect(launch).not.toContain('?');
-    expect(new URL(launch).search).toBe('');
-    expect(new URL(launch).hash).toBe(`#token=${encodeURIComponent(weird)}`);
-    expect(decodeURIComponent(new URL(launch).hash.slice('#token='.length))).toBe(weird);
-  });
-});
-
-describe('bin/texpane launcher', () => {
-  it('discovers a Node 24+ via nvm and does not contain pinned machine paths', async () => {
-    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-    const launcherSource = await fs.readFile(path.join(repoRoot, 'bin/texpane'), 'utf8');
-    expect(launcherSource).not.toContain('/root/');
-    expect(launcherSource).not.toContain('/data/');
-
-    const sandbox = path.join(tmp, 'launcher');
-    await fs.mkdir(path.join(sandbox, 'bin'), { recursive: true });
-    await fs.mkdir(path.join(sandbox, 'dist', 'server'), { recursive: true });
-    await fs.mkdir(path.join(sandbox, 'dist', 'web'), { recursive: true });
-    const launcher = path.join(sandbox, 'bin', 'texpane');
-    await fs.copyFile(path.join(repoRoot, 'bin/texpane'), launcher);
-    await fs.chmod(launcher, 0o755);
-    await writeText(sandbox, 'dist/web/index.html', '<!doctype html><title>stub</title>');
-    await writeText(
-      sandbox,
-      'dist/server/texpane-server.mjs',
-      'console.log(JSON.stringify({ node: process.version, argv: process.argv.slice(2) }));\n'
-    );
-
-    // An executable that fails the Node >= 24 check, simulating an older default node on PATH.
-    const oldBin = path.join(tmp, 'old-bin');
-    await fs.mkdir(oldBin, { recursive: true });
-    const oldNode = path.join(oldBin, 'node');
-    await fs.writeFile(oldNode, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-
-    const makeNvm = async (root: string): Promise<void> => {
-      const binDir = path.join(root, 'versions', 'node', 'v24.0.0', 'bin');
-      await fs.mkdir(binDir, { recursive: true });
-      await fs.symlink(process.execPath, path.join(binDir, 'node'));
-    };
-
-    // HOME-based ~/.nvm discovery with NVM_DIR/NVM_BIN/TEXPANE_NODE unset.
-    const home = path.join(tmp, 'home');
-    await makeNvm(path.join(home, '.nvm'));
-    let res = spawnSync(launcher, ['--project', 'demo', '--json'], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        HOME: home,
-        NVM_DIR: '',
-        NVM_BIN: '',
-        TEXPANE_NODE: '',
-        PATH: `${oldBin}:/usr/bin:/bin`
-      }
-    });
-    expect(res.status, res.stderr).toBe(0);
-    const viaHome = JSON.parse(res.stdout.trim()) as { node: string; argv: string[] };
-    expect(Number(viaHome.node.split('.')[0]?.replace(/^v/, ''))).toBeGreaterThanOrEqual(24);
-    expect(viaHome.argv).toEqual(['--project', 'demo', '--json']);
-
-    // Explicit NVM_DIR discovery when HOME has no .nvm.
-    const emptyHome = path.join(tmp, 'empty-home');
-    await fs.mkdir(emptyHome, { recursive: true });
-    const customNvm = path.join(tmp, 'custom-nvm');
-    await makeNvm(customNvm);
-    res = spawnSync(launcher, ['--help'], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        HOME: emptyHome,
-        NVM_DIR: customNvm,
-        NVM_BIN: '',
-        TEXPANE_NODE: '',
-        PATH: `${oldBin}:/usr/bin:/bin`
-      }
-    });
-    expect(res.status, res.stderr).toBe(0);
-    const viaDir = JSON.parse(res.stdout.trim()) as { node: string; argv: string[] };
-    expect(Number(viaDir.node.split('.')[0]?.replace(/^v/, ''))).toBeGreaterThanOrEqual(24);
-    expect(viaDir.argv).toEqual(['--help']);
-
-    // TEXPANE_NODE override wins over PATH discovery.
-    res = spawnSync(launcher, [], {
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        HOME: emptyHome,
-        NVM_DIR: '',
-        NVM_BIN: '',
-        TEXPANE_NODE: process.execPath,
-        PATH: `${oldBin}:/usr/bin:/bin`
-      }
-    });
-    expect(res.status, res.stderr).toBe(0);
-    const viaEnv = JSON.parse(res.stdout.trim()) as { node: string };
-    expect(Number(viaEnv.node.split('.')[0]?.replace(/^v/, ''))).toBeGreaterThanOrEqual(24);
-  });
-});
-
-describe('verification scripts', () => {
-  it('builds fresh plugin artifacts before validation in npm run verify', async () => {
-    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-    const pkg = JSON.parse(await fs.readFile(path.join(repoRoot, 'package.json'), 'utf8')) as {
-      scripts: Record<string, string>;
-    };
-    const verify = pkg.scripts.verify ?? '';
-    const packageIdx = verify.indexOf('npm run plugin:package');
-    const validateIdx = verify.indexOf('npm run plugin:validate');
-    expect(packageIdx).toBeGreaterThanOrEqual(0);
-    expect(validateIdx).toBeGreaterThan(packageIdx);
-    expect(verify.indexOf('npm run build')).toBeGreaterThanOrEqual(0);
-    expect(verify.indexOf('npm run build')).toBeLessThan(packageIdx);
   });
 });

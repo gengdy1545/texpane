@@ -38,15 +38,19 @@ import {
   type RemoteWatchHandle
 } from './remote-project-client.js';
 import { connectionCodeForRemoteError } from './workspace-backend.js';
-import { WorkspaceResolutionError, resolveWorkspace, type WorkspaceHost } from './workspace-resolution.js';
+import {
+  WorkspaceResolutionError,
+  resolveWorkspace,
+  type ResolvedLocalWorkspace,
+  type WorkspaceHost
+} from './workspace-resolution.js';
 
 const MAX_RECORDS = 8;
 const MAX_PENDING_CONNECTS = 4;
 const MAX_TARGET_TOKENS = 64;
 const MAX_MANAGED_TOKEN_LENGTH = 128;
-export const WORKSPACE_IDLE_MS = 30 * 60 * 1000;
 
-export class RemoteConnectionError extends Error {
+class RemoteConnectionError extends Error {
   readonly code: RemoteConnectionErrorCode;
 
   constructor(code: RemoteConnectionErrorCode, message: string) {
@@ -71,7 +75,15 @@ interface UnlistedTarget {
 }
 
 type RemoteTarget = ListedTarget | UnlistedTarget;
-type ResolvedTarget = RemoteTarget | { kind: 'local'; workspaceId: string };
+type ResolvedTarget = RemoteTarget | ResolvedLocalWorkspace;
+
+// A workspace event can arrive before the native panel mounts. Hand off at most one
+// inventory check to that panel. This is never an authorization for project operations.
+const FOCUS_HANDOFF_MS = 1500;
+interface FocusCheck {
+  abort: AbortController;
+  result: Promise<{ kind: RemoteTarget['kind']; outcome: PinnedValidation; at: number } | null>;
+}
 
 interface ConnectionRecord {
   target: RemoteTarget;
@@ -80,8 +92,7 @@ interface ConnectionRecord {
   needsProof?: boolean;
   validation?: Promise<PinnedValidation>;
   proof?: { kind: RemoteTarget['kind']; abort: AbortController; result: Promise<PinnedValidation> };
-  idleTimer?: ReturnType<typeof setTimeout>;
-  building?: boolean;
+  focusCheck?: FocusCheck;
   root: string | null;
   phase: RemoteConnectionPhase;
   code?: RemoteConnectionErrorCode;
@@ -124,6 +135,8 @@ export interface RemoteConnectionOptions {
 export interface RemoteConnectionCallbacks {
   onConnectionChanged?(workspaceId: string, connected: boolean, connectionId?: number): void;
   onState?(workspaceId: string, connectionId: number, state: ProjectState): void;
+  /** A notification was withheld until the binding is proved again. Discard cached views. */
+  onStateSkipped?(workspaceId: string, connectionId: number): void;
 }
 
 /** Worker-only lookup returned for a verified remote connection. */
@@ -175,7 +188,9 @@ const SAFE_MESSAGES: Record<RemoteConnectionErrorCode, string> = {
   managed_no_match: 'No managed SSH workspace was found for this workspace.',
   managed_target_changed: 'The workspace changed before the connection completed. Try again.',
   managed_invalid_alias: 'The SSH target is not a safe, verified OpenSSH host mapping.',
-  managed_node_required: 'The project host needs Node.js 24 or newer to run TeXPane.',
+  managed_node_required: 'The project host needs Node.js 22 or newer to run TeXPane.',
+  managed_node_incompatible: 'Upgrade Node.js on the project host to version 22 or newer.',
+  managed_node_runtime_invalid: 'Node.js runtime verification failed on the project host.',
   managed_start_failed: 'Could not start TeXPane on the project host.',
   managed_tunnel_failed: 'Could not establish the SSH tunnel to the project host.',
   managed_timeout: 'The connection to the project host timed out.'
@@ -307,54 +322,42 @@ export class RemoteConnectionManager {
     return count;
   }
 
-  /** Passive status only. Never use this to authorize reads or renew idle connections. */
+  /** Passive status only. Never use this to authorize reads. */
   isConnected(workspaceId: string): boolean {
     return !this.disposed && this.records.get(workspaceId)?.phase === 'connected';
   }
 
-  /** Only a positive focus observation can start the idle interval for other workspaces. */
-  noteFocus(workspaceId: string): void {
+  /** A returning workspace must prove its identity before its connection can be used. */
+  noteFocus(workspaceId: string, prepare = false): void {
     if (this.disposed || typeof workspaceId !== 'string' || !workspaceId.trim()) return;
-    this.focusVersion++;
     const previous = this.focusedWorkspaceId;
+    if (previous === workspaceId) return;
+    this.focusVersion++;
+    if (previous) this.cancelFocusCheck(this.records.get(previous));
     this.focusedWorkspaceId = workspaceId;
-    for (const record of this.records.values()) {
-      if (!record.established) continue;
-      if (record.target.workspaceId === workspaceId) {
-        if (previous !== null && previous !== workspaceId) record.needsProof = true;
-        this.clearIdle(record);
-      } else {
-        this.armIdle(record);
-      }
-    }
+    const record = this.records.get(workspaceId);
+    if (!record?.established) return;
+    record.needsProof = true;
+    // A rapid A -> B -> A must not adopt a proof from A's previous visit.
+    record.proof?.abort.abort();
+    record.proof = undefined;
+    const binding = record.binding;
+    if (!prepare || !binding || record.phase !== 'connected') return;
+    const abort = new AbortController();
+    const result = this.resolveTarget(workspaceId)
+      .then(async target => {
+        if (abort.signal.aborted || !this.matchesBinding(binding, target)) return null;
+        const outcome = await revalidateLiveBinding(binding, target.kind, this.managed.cli, abort.signal);
+        return { kind: target.kind, outcome, at: performance.now() };
+      })
+      .catch(() => null);
+    record.focusCheck = { abort, result };
   }
 
-  private clearIdle(record: ConnectionRecord): void {
-    if (record.idleTimer) clearTimeout(record.idleTimer);
-    record.idleTimer = undefined;
-  }
-
-  private armIdle(record: ConnectionRecord): void {
-    const { workspaceId } = record.target;
-    if (
-      !record.established ||
-      record.idleTimer ||
-      record.building ||
-      !this.focusedWorkspaceId ||
-      this.focusedWorkspaceId === workspaceId
-    )
-      return;
-    const timer = setTimeout(() => {
-      if (record.idleTimer !== timer || this.records.get(workspaceId) !== record) return;
-      record.idleTimer = undefined;
-      if (record.proof || record.validation || this.pending.has(workspaceId)) {
-        this.armIdle(record);
-        return;
-      }
-      this.forgetWorkspace(workspaceId);
-    }, WORKSPACE_IDLE_MS);
-    timer.unref();
-    record.idleTimer = timer;
+  private cancelFocusCheck(record?: ConnectionRecord): void {
+    if (!record?.focusCheck) return;
+    record.focusCheck.abort.abort();
+    record.focusCheck = undefined;
   }
 
   private deleteTargetToken(token: string): void {
@@ -503,8 +506,8 @@ export class RemoteConnectionManager {
   private dropResources(record: ConnectionRecord, notify: boolean): boolean {
     const wasEstablished = record.established === true;
     const connectionId = record.connectionId;
-    this.clearIdle(record);
     if (wasEstablished) this.clearWorkspaceTokens(record.target.workspaceId);
+    this.cancelFocusCheck(record);
     record.proof?.abort.abort();
     record.proof = undefined;
     record.binding = undefined;
@@ -563,7 +566,7 @@ export class RemoteConnectionManager {
     this.records.delete(workspaceId);
   }
 
-  /** Removes all session state on workspace removal, local reclassification or idle expiry. */
+  /** Removes all session state on workspace removal or local reclassification. */
   forgetWorkspace(workspaceId: string): void {
     if (this.disposed) return;
     this.invalidateWorkspace(workspaceId);
@@ -584,11 +587,14 @@ export class RemoteConnectionManager {
     return this.statusFor(this.records.get(target.workspaceId), this.issueTargetToken(panelId, target));
   }
 
-  private async resolveTarget(requested?: string | null): Promise<ResolvedTarget> {
+  private async resolveTarget(requested?: string | null, parallelInventory = false): Promise<ResolvedTarget> {
     try {
       // Only classify local rows here. A missing local folder still invalidates SSH.
-      const resolved = await resolveWorkspace(this.host, requested, { canonicalizeLocalPath: async root => root });
-      if (resolved.kind === 'local') return { kind: 'local', workspaceId: resolved.workspaceId };
+      const resolved = await resolveWorkspace(this.host, requested, {
+        canonicalizeLocalPath: async root => root,
+        parallelInventory
+      });
+      if (resolved.kind === 'local') return resolved;
       return {
         kind: 'listed',
         workspaceId: resolved.workspaceId,
@@ -681,9 +687,17 @@ export class RemoteConnectionManager {
     // Project requests still check workspace.list, but reuse the session's proof while
     // attribution is stable. In particular a PDF chunk never starts a CLI probe per read.
     if (!statusRequest && !record.needsProof) return 'ok';
-    const abort = new AbortController();
+    const prepared = statusRequest && target.focused ? record.focusCheck : undefined;
+    if (prepared) record.focusCheck = undefined;
+    else this.cancelFocusCheck(record);
+    const abort = prepared?.abort ?? new AbortController();
     const check = async (): Promise<PinnedValidation> => {
-      const result = await revalidateLiveBinding(binding, target.kind, this.managed.cli, abort.signal);
+      const early = prepared && (await prepared.result);
+      if (abort.signal.aborted) return 'workspace_unavailable';
+      const result =
+        early?.kind === target.kind && early.outcome === 'ok' && performance.now() - early.at <= FOCUS_HANDOFF_MS
+          ? early.outcome
+          : await revalidateLiveBinding(binding, target.kind, this.managed.cli, abort.signal);
       if (abort.signal.aborted) return 'workspace_unavailable';
       if (result !== 'ok') return result;
       // CLI queries can outlast a workspace switch. Check the row again before publishing.
@@ -717,30 +731,16 @@ export class RemoteConnectionManager {
     return record.validation;
   }
 
-  private evictOldest(): boolean {
-    // Prefer a failed/disconnected record over a live session. Never evict a foreground
-    // workspace, a running/queued compile or an in-flight handshake or validation.
-    let victim: string | undefined;
-    for (const [workspaceId, record] of this.records) {
-      if (record.phase === 'connecting' || this.pending.has(workspaceId)) continue;
-      if (!record.established) {
-        victim = workspaceId;
-        break;
-      }
-      if (workspaceId !== this.focusedWorkspaceId && !record.building && !record.proof && !record.validation) {
-        victim ??= workspaceId;
-      }
-    }
-    if (victim === undefined) return false;
-    this.invalidateWorkspace(victim);
-    return true;
-  }
-
   private ensureRecordCapacity(workspaceId: string): boolean {
-    if (this.records.size >= MAX_RECORDS && !this.records.has(workspaceId)) {
-      return this.evictOldest();
+    if (this.records.has(workspaceId) || this.records.size < MAX_RECORDS) return true;
+    // Reuse only disconnected or failed records. A background session owns its
+    // SSH tunnel, build output and consent until explicitly disconnected.
+    for (const [id, record] of this.records) {
+      if (this.hasActiveResources(record) || record.phase === 'connecting' || this.pending.has(id)) continue;
+      this.invalidateWorkspace(id);
+      return true;
     }
-    return true;
+    return false;
   }
 
   private setRetry(
@@ -755,10 +755,7 @@ export class RemoteConnectionManager {
     const everEstablished = existing?.everEstablished === true;
     const priorVerifiedFailure = existing?.verifiedFailure === true && existing.code !== undefined;
     if (existing) this.dropResources(existing, true);
-    if (!this.records.has(target.workspaceId) && this.records.size >= MAX_RECORDS) {
-      this.evictOldest();
-      if (this.records.size >= MAX_RECORDS) return;
-    }
+    if (!this.ensureRecordCapacity(target.workspaceId)) return;
     this.records.set(target.workspaceId, {
       target,
       root,
@@ -788,7 +785,11 @@ export class RemoteConnectionManager {
     return this.statusFor(record, this.issueTargetToken(panelId, target));
   }
 
-  async status(panelId: string, requested?: string | null): Promise<RemoteConnectionStatus> {
+  async status(
+    panelId: string,
+    requested?: string | null,
+    onResolved?: (workspaceId: string, local?: ResolvedLocalWorkspace) => void
+  ): Promise<RemoteConnectionStatus> {
     if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
     const focusVersion = this.focusVersion;
     // A delayed workspace.list result from before a reconnect must not invalidate its successor.
@@ -797,7 +798,7 @@ export class RemoteConnectionManager {
       this.disposed || (this.records.get(id)?.connectionId ?? 0) > lastConnection;
     let target: ResolvedTarget;
     try {
-      target = await this.resolveTarget(requested);
+      target = await this.resolveTarget(requested, true);
     } catch (err) {
       const code = workspaceErrorCode(err);
       if (err instanceof WorkspaceResolutionError && err.workspaceId) {
@@ -817,6 +818,7 @@ export class RemoteConnectionManager {
         return status('none', 'idle', { code: 'cancelled' });
       }
     }
+    onResolved?.(target.workspaceId, target.kind === 'local' ? target : undefined);
     if (target.kind === 'local') {
       this.invalidateWorkspace(target.workspaceId);
       this.supersedeFocusedTargets(panelId, null);
@@ -917,10 +919,8 @@ export class RemoteConnectionManager {
       record.watch = client.watch({
         onState: state => {
           if (this.currentConnected(target.workspaceId, connectionId)) {
-            record.building = state.compile.running || state.compile.queued;
-            if (record.building) this.clearIdle(record);
-            else this.armIdle(record);
-            if (!record.needsProof) this.notifyState(target.workspaceId, connectionId, state);
+            if (record.needsProof) this.callbacks.onStateSkipped?.(target.workspaceId, connectionId);
+            else this.notifyState(target.workspaceId, connectionId, state);
           }
         },
         onConnected: () => this.watchConnected(target.workspaceId, connectionId),
@@ -940,7 +940,6 @@ export class RemoteConnectionManager {
     record.established = true;
     record.everEstablished = true;
     record.announced = true;
-    this.armIdle(record);
     this.notifyChanged(target.workspaceId, true, connectionId);
     return this.statusFor(record, options.token);
   }
@@ -1531,9 +1530,7 @@ export class RemoteConnectionManager {
       return { status: 'inactive', code };
     }
     const connectionId = record.connectionId;
-    this.clearIdle(record);
     const validation = await this.validateConnection(record);
-    this.armIdle(record);
     if (this.disposed) return { status: 'inactive', code: 'cancelled' };
     const current = this.records.get(workspaceId);
     if (!current || current !== record || current.connectionId !== connectionId || current.phase !== 'connected') {
@@ -1551,9 +1548,6 @@ export class RemoteConnectionManager {
       current.code = 'target_changed';
       return { status: 'inactive', code: 'target_changed' };
     }
-    // Capacity pressure should reclaim an older, unused session before this one.
-    this.records.delete(workspaceId);
-    this.records.set(workspaceId, current);
     return { status: 'active', lookup: this.toLookup(current) };
   }
 
@@ -1596,6 +1590,7 @@ export class RemoteConnectionManager {
     const record = this.currentConnection(workspaceId, connectionId);
     if (!record || record.phase !== 'connected') return;
     record.phase = 'retry';
+    this.cancelFocusCheck(record);
     record.needsProof = true;
     record.code = error.code === 'stream_closed' ? 'unreachable' : connectionCodeForRemoteError(error.code);
     if (record.announced) {

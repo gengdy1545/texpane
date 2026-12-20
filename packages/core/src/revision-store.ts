@@ -7,7 +7,7 @@ import type { Engine } from './types.js';
 /** Upper bound for one bounded PDF revision range read (also keeps base64 under worker response limit). */
 export const MAX_REVISION_RANGE_BYTES = 384 * 1024;
 
-export const REVISION_RE = /^[a-z0-9][a-z0-9-]{3,63}$/;
+const REVISION_RE = /^[a-z0-9][a-z0-9-]{3,63}$/;
 
 export interface RevisionMeta {
   rev: string;

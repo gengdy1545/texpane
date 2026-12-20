@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ENGINES, COMPILE_MODES, type Engine, type ProjectConfig, type ProjectConfigPatch } from './types.js';
@@ -100,13 +102,63 @@ export class FileProjectConfigStore implements ProjectConfigStore {
     }
   }
 
+  async withLock<T>(rootReal: string, update: () => Promise<T>): Promise<T> {
+    const lock = configFilePath(this.stateDir, rootReal) + '.lock';
+    await fs.mkdir(path.dirname(lock), { recursive: true });
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      try {
+        await fs.mkdir(lock);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() >= deadline) throw err;
+        // Recover an abandoned lock after a crashed process. Only the tiny
+        // config read/replace runs in this critical section.
+        const stat = await fs.stat(lock).catch(() => null);
+        if (stat && Date.now() - stat.mtimeMs > 60_000) await fs.rmdir(lock).catch(() => undefined);
+        await delay(15);
+      }
+    }
+    try {
+      return await update();
+    } finally {
+      await fs.rmdir(lock);
+    }
+  }
+
   async save(rootReal: string, config: ProjectConfig): Promise<void> {
     const file = configFilePath(this.stateDir, rootReal);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await fs.rename(tmp, file);
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(tmp, `${JSON.stringify(config, null, 2)}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx'
+      });
+      await fs.rename(tmp, file);
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+    }
   }
+}
+
+// Apply only the caller's fields. A stale session must never write its cached
+// consent back while changing an unrelated setting or removing a missing main.
+export async function patchStoredConfig(
+  store: ProjectConfigStore,
+  root: string,
+  patch: ProjectConfigPatch,
+  expectedMain?: string
+): Promise<ProjectConfig> {
+  const update = async (): Promise<ProjectConfig> => {
+    const current = { ...DEFAULT_PROJECT_CONFIG, ...(await store.load(root)) };
+    if (expectedMain !== undefined && current.main !== expectedMain) return current;
+    const next = applyConfigPatch(current, patch);
+    await store.save(root, next);
+    return next;
+  };
+  return store instanceof FileProjectConfigStore ? store.withLock(root, update) : update();
 }
 
 export class MemoryProjectConfigStore implements ProjectConfigStore {

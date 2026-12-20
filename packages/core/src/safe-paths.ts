@@ -1,6 +1,6 @@
 export const MAX_SEGMENT_BYTES = 255;
 export const MAX_RELATIVE_PATH_LENGTH = 1024;
-export const MAX_RELATIVE_PATH_DEPTH = 64;
+const MAX_RELATIVE_PATH_DEPTH = 64;
 
 /** A single canonical, bounded path segment that can be offered in workspace lists. */
 export function isSafePathSegment(segment: string): boolean {

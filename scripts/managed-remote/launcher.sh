@@ -5,22 +5,22 @@
 #   sh -c '<launcher source>' texpane-remote \
 #     <workspace> <payload-sha256> <payload-length> [node-path] [startup-timeout-seconds]
 #
-# The server runs in workspace mode; Orca owns workspace selection and TeXPane follows it.
+# Orca selects the workspace. The service discovers projects within that root.
 #
 # stdin:
 #   17 bytes: 16 lowercase hex payload byte length + LF
 #   65 bytes: 64 lowercase hex payload SHA-256 + LF
-#   <payload-length> raw payload bytes (standalone server bundle)
+#   <payload-length> raw payload bytes (workspace service bundle)
 #   then held open by the SSH client; EOF requests shutdown.
 #
 # stdout:
-#   exactly one line: standalone server --json startup JSON. Private; contains the token.
+#   exactly one line: workspace service startup JSON. Private; contains the token.
 # stderr:
-#   "texpane-remote: error: <code>: <message>" without token or launch URL.
+#   "texpane-remote: error: <code>: <message>" without credentials.
 #
 # Exit status: 0 clean EOF shutdown; 2 invalid args/header/project; 3 payload/runtime;
-#              4 Node missing or older than 24; 5 startup failure/timeout; 6 server exited;
-#              7 signal-triggered shutdown.
+#              4 Node missing; 5 startup failure/timeout; 6 server exited;
+#              7 signal-triggered shutdown; 8 Node too old; 9 Node verification failed.
 
 set -u
 umask 077
@@ -228,6 +228,7 @@ verify_orca_node() {
   von_dir="$HOME/.orca-remote/runtimes/node-$von_sha"
   von_candidate="$von_dir/bin/node"
   von_index=0
+  von_dir_write_mask=$((0022))
   for von_part in "$HOME" "$HOME/.orca-remote" "$HOME/.orca-remote/runtimes" "$von_dir" "$von_dir/bin" "$von_candidate"; do
     if [ ! -e "$von_part" ] && [ ! -L "$von_part" ]; then
       return 1
@@ -257,23 +258,25 @@ verify_orca_node() {
       '' | *[!0-9]*) return 2 ;;
     esac
     von_mode_num=$((0$von_mode))
-    if [ $((von_mode_num & 0022)) -ne 0 ]; then
-      return 2
-    fi
     if [ "$von_index" -lt 5 ]; then
       case "$von_type" in
         directory | Directory) ;;
         *) return 2 ;;
       esac
-      if [ "$von_owner" -ne "$von_uid" ]; then
+      if [ "$von_owner" -ne "$von_uid" ] || [ $((von_mode_num & von_dir_write_mask)) -ne 0 ]; then
         return 2
+      fi
+      # Orca can create 0775 directories under its private 0700 root. Only
+      # the owner can traverse that root. Keep rejecting world-writable paths.
+      if [ "$von_part" = "$HOME/.orca-remote" ] && [ "$von_mode_num" -eq $((0700)) ]; then
+        von_dir_write_mask=$((0002))
       fi
     else
       case "$von_type" in
         "regular file" | "Regular File") ;;
         *) return 2 ;;
       esac
-      if [ "$von_links" -ne 1 ]; then
+      if [ "$von_links" -ne 1 ] || [ $((von_mode_num & 0022)) -ne 0 ]; then
         return 2
       fi
       if [ $((von_mode_num & 0100)) -eq 0 ]; then
@@ -455,51 +458,116 @@ if [ -L "$state_dir" ] || [ ! -d "$state_dir" ]; then
 fi
 chmod 700 "$state_dir" 2>/dev/null || die runtime_setup 3 "Could not restrict state directory permissions."
 
-node_bin=
-if [ -n "$node_arg" ]; then
-  if [ ! -f "$node_arg" ] || [ ! -x "$node_arg" ]; then
-    die node_missing 4 "The supplied Node path is not an executable file. Provide a preverified Node 24 path as the node argument."
+# Probe only conventional locations owned by the login user. Never source
+# shell profiles or follow symlinks outside the verified directory chain.
+safe_user_path() {
+  sup_path=$1
+  while :; do
+    [ ! -L "$sup_path" ] || return 1
+    sup_meta=$(stat_meta "$sup_path") || return 1
+    sup_rest=${sup_meta#*|}
+    sup_mode=${sup_rest%%|*}
+    sup_rest=${sup_rest#*|}
+    [ "${sup_rest%%|*}" = "$user_uid" ] || return 1
+    case "$sup_mode" in
+      '' | *[!0-7]*) return 1 ;;
+    esac
+    [ $((0$sup_mode & 0022)) -eq 0 ] || return 1
+    if [ "$sup_path" = "$HOME" ]; then return 0; fi
+    case "$sup_path" in
+      "$HOME"/*) sup_path=${sup_path%/*} ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# Print only numeric version components for sorting. Limit the number of
+# installations that will be executed, even if many NVM versions are present.
+nvm_versions() {
+  for nv_dir in "$HOME"/.nvm/versions/node/v[0-9]*; do
+    nv=${nv_dir##*/v}
+    case "$nv" in
+      *[!0-9.]* | *..* | *.*.*.* | *.) continue ;;
+      *.*.*) printf '%s\n' "$nv" ;;
+    esac
+  done
+}
+
+try_user_node() {
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  if [ ! -f "$1" ] || [ ! -x "$1" ] || ! safe_user_path "$1"; then
+    invalid_node=1
+    return 1
   fi
-  major=$(node_major "$node_arg") || {
-    die node_incompatible 4 "Could not run node --version; Node.js 24 or newer is required."
+  try_node "$1"
+}
+
+find_user_node() {
+  case "${HOME:-}" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  user_uid=$(id -u 2>/dev/null) || return 1
+  for user_node in "$HOME/.local/bin/node" "$HOME/.local/node24/bin/node" "$HOME/.local/node22/bin/node"; do
+    try_user_node "$user_node" && return 0
+  done
+  nvm_root="$HOME/.nvm/versions/node"
+  [ -d "$nvm_root" ] || return 1
+  if ! safe_user_path "$nvm_root"; then
+    invalid_node=1
+    return 1
+  fi
+  nvm_count=0
+  for nvm_version in $(nvm_versions | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
+    nvm_count=$((nvm_count + 1))
+    [ "$nvm_count" -le 8 ] || break
+    try_user_node "$nvm_root/v$nvm_version/bin/node" && return 0
+  done
+  return 1
+}
+
+try_node() {
+  candidate_major=$(node_major "$1") || {
+    invalid_node=1
+    return 1
   }
-  if ! [ "$major" -ge 24 ] 2>/dev/null; then
-    die node_incompatible 4 "Node.js 24 or newer is required. Provide a preverified Node 24 path as the node argument."
+  if [ "$candidate_major" -lt 22 ] 2>/dev/null; then
+    old_node=1
+    return 1
   fi
-  node_bin=$node_arg
+  [ "$candidate_major" -ge 22 ] 2>/dev/null || { invalid_node=1; return 1; }
+  node_bin=$1
+}
+
+node_bin=
+old_node=0
+invalid_node=0
+if [ -n "$node_arg" ]; then
+  # An explicit path must never silently select a different runtime.
+  if [ -f "$node_arg" ] && [ -x "$node_arg" ]; then
+    try_node "$node_arg"
+  fi
 else
   path_node=$(command -v node 2>/dev/null) || path_node=
   case "$path_node" in
-    /*) ;;
-    *) path_node= ;;
+    /*) try_node "$path_node" ;;
   esac
-  if [ -n "$path_node" ] && [ -x "$path_node" ]; then
-    path_major=$(node_major "$path_node") || path_major=
-    if [ -n "$path_major" ] && [ "$path_major" -ge 24 ] 2>/dev/null; then
-      node_bin=$path_node
-    fi
-  fi
   if [ -z "$node_bin" ]; then
     verify_orca_node
-    orca_status=$?
-    if [ "$orca_status" -eq 0 ]; then
-      orca_major=$(node_major "$orca_node_candidate") || {
-        die node_runtime_invalid 4 "The Orca-managed Node runtime failed verification. Provide a preverified Node 24 path as the node argument."
-      }
-      if [ "$orca_major" -ge 24 ] 2>/dev/null; then
-        node_bin=$orca_node_candidate
-      else
-        die node_runtime_invalid 4 "The Orca-managed Node runtime failed verification. Provide a preverified Node 24 path as the node argument."
-      fi
-    elif [ "$orca_status" -eq 2 ]; then
-      die node_runtime_invalid 4 "The Orca-managed Node runtime failed verification. Provide a preverified Node 24 path as the node argument."
-    else
-      if [ -n "$path_node" ] && [ -x "$path_node" ]; then
-        die node_incompatible 4 "Node.js 24 or newer is required. Provide a preverified Node 24 path as the node argument, or enable the verified Orca-managed Node 24 runtime."
-      fi
-      die node_missing 4 "Node.js 24 or newer was not found. Provide a preverified Node 24 path as the node argument, or enable the verified Orca-managed Node 24 runtime."
-    fi
+    case $? in
+      0) try_node "$orca_node_candidate" || invalid_node=1 ;;
+      1) find_user_node ;;
+      *) invalid_node=1 ;;
+    esac
   fi
+fi
+if [ -z "$node_bin" ]; then
+  if [ "$invalid_node" -eq 1 ]; then
+    die node_runtime_invalid 9 "Node.js verification failed. Check the installation and permissions."
+  elif [ "$old_node" -eq 1 ]; then
+    die node_incompatible 8 "Node.js 22 or newer is required."
+  fi
+  die node_missing 4 "Node.js 22 or newer was not found. Add it to the SSH session PATH."
 fi
 
 if ! command -v mkfifo >/dev/null 2>&1; then
@@ -513,7 +581,7 @@ fi
 
 (
   cd "$RUNTIME" 2>/dev/null || exit 1
-  exec "$node_bin" "$payload_file" --project "$project" --workspace --state-dir "$state_dir" --port 0 --json
+  exec "$node_bin" "$payload_file" "$project" "$state_dir"
 ) < /dev/null > "$startup_fifo" 2>/dev/null 3<&- &
 SERVER_PID=$!
 

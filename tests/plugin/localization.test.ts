@@ -3,7 +3,6 @@ import { translator } from '../../packages/editor/src/localization.js';
 import { resolveUiLocale } from '../../packages/editor/src/locale.js';
 import { zhCN as editor } from '../../plugin/src/editor/zh-CN.js';
 import { CHINESE_MESSAGES, ENGLISH_MESSAGES, panelMessages } from '../../plugin/src/panel-messages.js';
-import { zhCN as web } from '../../packages/web/src/zh-CN.js';
 
 describe('UI language', () => {
   it('uses Simplified Chinese only for supported locale tags', () => {
@@ -22,12 +21,9 @@ describe('UI language', () => {
     expect(translator(messages, true)('Line {0} in {1}', 7, file)).toBe('a$&{0}.tex 第 7 行');
   });
 
-  it.each([
-    ['editor', editor],
-    ['web', web]
-  ] as const)('keeps all %s message arguments', (_, dictionary) => {
+  it('keeps all editor message arguments', () => {
     const placeholders = (s: string) => (s.match(/\{\d+\}/g) ?? []).sort();
-    for (const [english, translated] of Object.entries(dictionary)) {
+    for (const [english, translated] of Object.entries(editor)) {
       expect(translated.trim(), english).not.toBe('');
       expect(placeholders(translated), english).toEqual(placeholders(english));
     }
@@ -60,7 +56,7 @@ describe('native panel messages', () => {
     visit(ENGLISH_MESSAGES, CHINESE_MESSAGES, 'messages');
     expect(CHINESE_MESSAGES.managedConnect).toBe('连接');
     expect(ENGLISH_MESSAGES.managedConnect).toBe('Connect');
-    expect(CHINESE_MESSAGES.connectedProjectFailed).toBe('已连接，暂时无法读取项目。');
+    expect(CHINESE_MESSAGES.connectedProjectFailed).toBe('项目读取失败');
     expect(CHINESE_MESSAGES.reloadProject).toBe('重新读取');
     expect(ENGLISH_MESSAGES.reloadProject).toBe('Reload project');
     expect(CHINESE_MESSAGES.mainUse).toBe('使用此文件');
@@ -82,6 +78,13 @@ describe('native panel messages', () => {
       expect(ENGLISH_MESSAGES, key).not.toHaveProperty(key);
       expect(CHINESE_MESSAGES, key).not.toHaveProperty(key);
     }
+  });
+
+  it('translates count details without changing environment names or unknown notices', () => {
+    expect(CHINESE_MESSAGES.countNotice('Unclosed inline math.')).toBe('行内公式未闭合。');
+    expect(CHINESE_MESSAGES.countNotice('align* environment is not closed.')).toBe('align* 环境未闭合。');
+    expect(CHINESE_MESSAGES.countNotice('New notice')).toBe('New notice');
+    expect(ENGLISH_MESSAGES.countNotice('Unclosed inline math.')).toBe('Unclosed inline math.');
   });
 
   it('selects the dictionary from the locale', () => {

@@ -6,7 +6,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 from threading import Thread
 from tempfile import TemporaryDirectory
@@ -19,7 +18,13 @@ body { margin: 0 }
 #pdf { position: relative; height: 800px; overflow: auto; padding: 0 16px;
        display: flex; flex-direction: column; align-items: safe center; gap: 12px }
 .pdf-page { position: relative; flex: none }
-</style><div id="pdf"></div><script src="/viewer.js"></script>"""
+</style><div id="pdf"></div><script src="/viewer.js"></script>
+<script>
+async function loadFixture(viewer) {
+  const response = await fetch('/fixture.pdf', {cache: 'no-store'});
+  await viewer.loadBytes(new Uint8Array(await response.arrayBuffer()));
+}
+</script>"""
 
 MEASURE = """async () => {
   const root = document.querySelector('#pdf');
@@ -32,7 +37,7 @@ MEASURE = """async () => {
     peakBytes = Math.max(peakBytes, backingBytes());
   };
   const start = performance.now();
-  const task = viewer.load('/fixture.pdf').then(() => performance.now() - start);
+  const task = loadFixture(viewer).then(() => performance.now() - start);
   let painted = false;
   while (!painted) {
     await frame();
@@ -100,7 +105,7 @@ def check_landscape_page(page):
     result = page.evaluate("""async () => {
       const root = document.querySelector('#pdf');
       const viewer = new benchmark.PdfViewer(root, {onStatus() {}, onSyncToSource() {}});
-      await viewer.load('/fixture.pdf');
+      await loadFixture(viewer);
       if (viewer.getState().error) throw Error(viewer.getState().error);
       const first = root.querySelector('.pdf-page');
       const last = root.querySelector('.pdf-page:last-child');
@@ -145,13 +150,14 @@ def main():
     options = parser.parse_args()
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         script = Path(tmp) / "viewer.js"
-        subprocess.run([ROOT / "node_modules/.bin/esbuild", "packages/editor/src/pdf-viewer.ts",
+        subprocess.run([ROOT / "node_modules/.bin/esbuild",
                         "--bundle", "--format=iife", "--global-name=benchmark",
-                        f"--outfile={script}"], cwd=ROOT, check=True)
+                        f"--outfile={script}"], cwd=ROOT, check=True, text=True,
+                       input="import './packages/editor/src/pdf-offline.ts';"
+                             "export {PdfViewer} from './packages/editor/src/pdf-viewer.ts';")
         browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
         site = Path(tmp)
         (site / "index.html").write_text(HTML, encoding="utf-8")
-        shutil.copyfile(ROOT / "node_modules/pdfjs-dist/build/pdf.worker.min.mjs", site / "pdf.worker.min.mjs")
         with serve(site) as url:
             if options.check:
                 (site / "fixture.pdf").write_bytes(document(160, 0, landscape_last=True))

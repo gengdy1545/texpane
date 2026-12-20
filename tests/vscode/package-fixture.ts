@@ -55,7 +55,7 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
     await cp(path.join(repoRoot, 'plugin', 'icon.png'), path.join(root, 'plugin', 'icon.png'));
 
     const rootPackage = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-    for (const name of ['core', 'editor', 'server', 'web']) {
+    for (const name of ['core', 'editor', 'server']) {
       await mkdir(path.join(root, 'packages', name), { recursive: true });
       await writeFile(
         path.join(root, 'packages', name, 'package.json'),
@@ -63,13 +63,26 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
       );
     }
 
+    await writeFile(path.join(root, 'packages', '.DS_Store'), 'ignored metadata');
     await mkdir(path.join(root, 'vscode'), { recursive: true });
-    for (const file of ['package.json', 'package.nls.json', 'package.nls.zh-cn.json', '.vscodeignore']) {
+    await cp(path.join(repoRoot, 'vscode', 'icons'), path.join(root, 'vscode', 'icons'), { recursive: true });
+    for (const file of [
+      'package.json',
+      'package.nls.json',
+      'package.nls.zh-cn.json',
+      '.vscodeignore',
+      'activity.svg',
+      'CHANGELOG.md'
+    ]) {
       await cp(path.join(repoRoot, 'vscode', file), path.join(root, 'vscode', file));
     }
     await writeFile(path.join(root, 'vscode', 'README.md'), '# TeXPane\n\nSynthetic VSIX fixture readme.\n');
 
     await mkdir(path.join(root, 'vscode', 'src', 'webview'), { recursive: true });
+    await cp(
+      path.join(repoRoot, 'packages', 'editor', 'src', 'pdf-offline.ts'),
+      path.join(root, 'vscode', 'src', 'webview', 'pdf-offline.ts')
+    );
     await writeFile(
       path.join(root, 'vscode', 'src', 'extension.ts'),
       [
@@ -85,12 +98,8 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
       path.join(root, 'vscode', 'src', 'webview', 'main.ts'),
       [
         "import { getDocument } from 'pdfjs-dist';",
-        "import { WorkerMessageHandler } from 'pdfjs-dist/build/pdf.worker.mjs';",
-        'declare const TEXPANE_PDF_DATA: Record<string, string>;',
-        '(globalThis as unknown as { pdfjsWorker?: { WorkerMessageHandler: unknown } }).pdfjsWorker = {',
-        '  WorkerMessageHandler',
-        '};',
-        "document.body.dataset.assets = Object.keys(TEXPANE_PDF_DATA).sort().join(',');",
+        "import { pdfAssets } from './pdf-offline.js';",
+        'globalThis.assets = pdfAssets;',
         'getDocument({});',
         ''
       ].join('\n')

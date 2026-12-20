@@ -69,7 +69,6 @@ export interface PdfInfo {
   builtAt: number;
   hasSynctex: boolean;
   stale: boolean;
-  url: string;
 }
 
 export interface OutlineItem {
@@ -165,6 +164,8 @@ export interface ProjectState {
   mainSource: 'pinned' | 'auto' | 'none';
   files: FileNode[];
   sourceFiles: string[];
+  /** Session-local change number for the saved TeX sources. */
+  wordSourceRevision?: number;
   outline: OutlineItem[];
   compile: CompileState;
   pdf: PdfInfo | null;
@@ -181,7 +182,7 @@ export interface FileChangedEvent {
   path: string;
   hash: string | null;
   mtimeMs: number | null;
-  origin: 'save' | 'external' | 'delete';
+  origin: 'external' | 'delete';
   at: number;
 }
 

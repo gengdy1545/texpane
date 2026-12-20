@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
-"""Regression test: the shared PDF viewer renders only a bounded set of visible pages.
+"""Exercise bounded rendering, zoom, refresh and SyncTeX in the built Orca editor."""
 
-Builds a synthetic many-page TeX document in a temporary project, starts the local server,
-and drives the web workspace in Playwright. Checks that only pages near the viewport hold
-canvas backing stores (including at high zoom), that scrolling moves the rendered window and
-releases old canvases, that zoom, refresh and SyncTeX keep the reading position, and that
-pointer-anchored Ctrl/Meta wheel (trackpad pinch) zoom keeps the page point under the pointer
-while plain wheel scrolling stays untouched and redraws are bounded during rapid gestures.
-Requires a prior build (`dist/server`, `dist/web`); this script does not build.
-"""
-import json
 import os
-import shutil
-import signal
-import subprocess
 import sys
-import tempfile
 import time
-import urllib.parse
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-REPO = Path(__file__).resolve().parents[2]
+from orca_flow import BRIDGE_HELPER, Flow, HostClient, main
+
 PAGES = 40
 
 MAIN_TEX = "\\documentclass{article}\n" + "\\usepackage[paperwidth=6in,paperheight=8in,margin=16pt]{geometry}\n" + "\\begin{document}\n\\pagestyle{empty}\n" + "\n\\newpage\n".join(
@@ -47,84 +34,28 @@ CANVAS_JS = """() => Array.from(document.querySelectorAll('.pdf-page canvas')).m
 })"""
 
 
-def extract_token(launch_url: str) -> str:
-    fragment = urllib.parse.parse_qs(urllib.parse.urlsplit(launch_url).fragment)
-    token = (fragment.get("token") or [""])[0]
-    if not token:
-        raise AssertionError("launchUrl lacks #token=")
-    return token
-
-
-def main() -> int:
-    work = Path(tempfile.mkdtemp(prefix="texpane-longpdf-"))
-    project = work / "paper"
-    project.mkdir(parents=True)
+def paper(project: Path) -> None:
+    project.mkdir()
     (project / "main.tex").write_text(MAIN_TEX, encoding="utf-8")
-    state_dir = work / "state"
-    node = shutil.which("node")
-    if not node:
-        raise RuntimeError("node was not found on PATH")
-    server_script = REPO / "dist" / "server" / "texpane-server.mjs"
-    if not server_script.is_file():
-        raise RuntimeError("missing dist/server/texpane-server.mjs; build first")
-    log = open(work / "server.log", "w", encoding="utf-8")
-    env = os.environ.copy()
-    proc = subprocess.Popen(
-        [node, str(server_script), "--project", str(project), "--state-dir", str(state_dir), "--json"],
-        stdout=subprocess.PIPE, stderr=log, text=True, env=env,
-    )
-    page_errors = []
-    try:
-        line = proc.stdout.readline().strip()
-        if not line:
-            raise RuntimeError("server failed: " + (work / "server.log").read_text(errors="ignore")[:2000])
-        info = json.loads(line)
-        token = extract_token(info["launchUrl"])
-        base = info["url"]
-        fragment_url = base.rstrip("/") + "/#token=" + urllib.parse.quote(token, safe="")
-        print("SERVER", base, "work", work)
 
-        with sync_playwright() as pw:
-            launch_kwargs = {"headless": True, "args": ["--no-sandbox"]}
-            override = os.environ.get("TEXPANE_CHROMIUM")
-            if override:
-                launch_kwargs["executable_path"] = override
-            browser = pw.chromium.launch(**launch_kwargs)
-            ctx = browser.new_context(viewport={"width": 1400, "height": 900}, device_scale_factor=1)
-            page = ctx.new_page()
-            page.on("pageerror", lambda err: page_errors.append(str(err)))
-            page.goto("about:blank")
-            page.goto(fragment_url, wait_until="domcontentloaded")
-            page.wait_for_selector(".cm-content", timeout=30000)
-            page.wait_for_function(
-                "() => document.querySelector('#currentFilePath').textContent === 'main.tex'", timeout=30000
-            )
 
-            def get_state():
-                return page.evaluate("fetch('/api/state', {credentials:'same-origin'}).then(r => r.json())")
-
-            def wait_state(pred, timeout=60, label="state"):
-                deadline = time.time() + timeout
-                last = None
-                while time.time() < deadline:
-                    last = get_state()
-                    if pred(last):
-                        return last
-                    page.wait_for_timeout(120)
-                raise AssertionError(f"timeout waiting for {label}: {json.dumps(last, ensure_ascii=False)[:800]}")
-
-            if not page.locator("#buildSettings").evaluate("el => el.open"):
-                page.click("#buildSettings > summary")
-            page.check("#trustToggle")
-            wait_state(lambda s: s["trusted"] is True, timeout=30, label="trust")
-            page.select_option("#engineSelect", "pdflatex")
-            page.select_option("#modeSelect", "manual")
-            wait_state(lambda s: s["config"]["compileMode"] == "manual", timeout=20, label="manual mode")
+def exercise(project: Path, _state: Path, shots: Path, host: HostClient, _meta: None) -> dict:
+    flow = Flow(shots.parent, host, project, shots, BRIDGE_HELPER.read_text(encoding="utf-8"))
+    initial_state = host.rpc("texpane.getState", {})
+    host.rpc("texpane.updateConfig", {
+        "trusted": True, "compileMode": "manual", "engine": "pdflatex", "main": "main.tex",
+        "generation": initial_state["selection"]["generation"]
+    })
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=os.getenv("TEXPANE_CHROMIUM"))
+        try:
+            context = browser.new_context(viewport={"width": 1400, "height": 900})
+            page, _ = flow.open_editor(context, "long", "main.tex")
+            flow.wait_editor_loaded(page, "Synthetic page 1")
             page.click("#compileBtn")
-            wait_state(
-                lambda s: not s["compile"]["running"] and s["compile"]["status"] == "success" and s.get("pdf"),
-                timeout=120, label="compile success",
-            )
+            rev = flow.wait_compiled()["pdf"]["rev"]
+            flow.wait_chunks(rev)
+            flow.wait_preview_rendered(page)
             page.wait_for_function(
                 "() => document.querySelectorAll('.pdf-page canvas').length === %d" % PAGES, timeout=30000
             )
@@ -212,11 +143,11 @@ def main() -> int:
             assert page.locator("#zoomLabel").inner_text() == zoom_label
 
             # A new revision must replace the page boxes at the same reading position.
-            old_rev = get_state()["pdf"]["rev"]
+            old_rev = rev
             page.evaluate("window.oldPdfPage = document.querySelector('.pdf-page')")
             (project / "main.tex").write_text(MAIN_TEX.replace("Synthetic page 1}", "Updated page 1}"), encoding="utf-8")
             page.click("#compileBtn")
-            wait_state(lambda s: s.get("pdf") and s["pdf"]["rev"] != old_rev, label="new revision")
+            flow.wait_compiled(previous_rev=old_rev)
             page.wait_for_function("() => !window.oldPdfPage.isConnected")
             assert_bounded(wait_settled(), "recompile")
             rebuilt = viewport()
@@ -238,16 +169,20 @@ def main() -> int:
             page.keyboard.press("Meta+ArrowDown" if sys.platform == "darwin" else "Control+End")
             page.wait_for_timeout(200)
             page.click("#forwardSyncBtn")
-            page.wait_for_selector(".pdf-sync-target", timeout=15000)
-            page.wait_for_timeout(500)
-            synced = wait_settled()
-            synced_alloc = assert_bounded(synced, "after synctex")
-            marker_page = int(page.evaluate(
-                "() => Number(document.querySelector('.pdf-sync-target').closest('.pdf-page').dataset.page)"
+            # The highlight expires independently of rendering. Capture the destination
+            # while it is visible, then check the settled viewport using the page number.
+            marker_page = int(page.locator(".pdf-sync-target:visible").first.evaluate(
+                "marker => Number(marker.closest('.pdf-page').dataset.page)", timeout=15000
             ))
             assert marker_page > 1, marker_page
-            # The SyncTeX target page must be visible and rasterized.
+            synced_alloc = assert_bounded(wait_settled(), "after synctex")
             assert marker_page in [c["page"] for c in synced_alloc], (marker_page, [c["page"] for c in synced_alloc])
+            assert page.locator(f'.pdf-page[data-page="{marker_page}"]').evaluate("""el => {
+              const pageRect = el.getBoundingClientRect();
+              const view = document.querySelector('#pdfContainer').getBoundingClientRect();
+              return pageRect.bottom > view.top && pageRect.top < view.bottom &&
+                     pageRect.right > view.left && pageRect.left < view.right;
+            }"""), f"SyncTeX target page {marker_page} is outside the viewport"
 
             # ---- pointer-anchored pinch / Ctrl+Meta wheel zoom ----
             page.evaluate("""() => {
@@ -440,18 +375,11 @@ def main() -> int:
             assert_bounded(wait_settled(), "fit after pinch zoom")
             assert zoom_percent() == zoom_fit or abs(zoom_percent() - zoom_fit) <= 1
 
-            assert not page_errors, page_errors
-            print("OK: bounded rendering, zoom, refresh, recompile, SyncTeX and pinch zoom checks passed")
+            flow.check_clean_network_and_bridge()
+            return {"long_pdf_pages": PAGES, "simulated_host": True}
+        finally:
             browser.close()
-    finally:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-        shutil.rmtree(work, ignore_errors=True)
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(paper, exercise))

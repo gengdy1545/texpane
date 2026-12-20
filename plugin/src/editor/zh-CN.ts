@@ -18,13 +18,11 @@ export const zhCN = {
   'PDF only': '仅 PDF',
   'Drag to resize the panes': '拖动调整编辑器与 PDF 预览宽度',
   'SyncTeX navigation': '源码与 PDF 定位',
-  'Show the cursor line in the PDF': '在 PDF 中定位光标所在行',
+  'Jump to PDF': '跳转到 PDF',
   'Go to PDF': '定位 PDF',
-  'Show the source for the reading position. Double-click the PDF for a specific point.':
-    '在源码中定位当前阅读位置（可双击 PDF 精确定位）',
+  'Jump to source': '跳转到源码',
   'Go to source': '定位源码',
   'TeXPane toolbar': 'TeXPane 编辑与预览工具栏',
-  'Compile saved files (⌘/Ctrl+S to save)': '编译已保存的内容（⌘/Ctrl+S 保存）',
   'Current source file': '当前绑定的项目源文件',
   'Current page / total pages': '当前页 / 总页数',
   'Zoom out': '缩小',
@@ -54,7 +52,7 @@ export const zhCN = {
   'Compilation disabled': '未启用编译',
   'Enable compilation in the sidebar.': '在侧栏打开“启用编译”。',
   Compiled: '已编译',
-  'The preview is up to date.': 'PDF 预览与当前源码一致。',
+  'Preview of the last successful build.': '当前预览来自上次成功编译。',
   'No main document': '未找到主文件',
   'Choose a main document in the sidebar.': '在侧栏选择项目主文件后才能编译。',
   'Compile to preview the PDF.': '点击编译按钮生成 PDF。',
@@ -72,14 +70,10 @@ export const zhCN = {
   'SyncTeX found no matching source line.': 'SyncTeX 未找到对应的源码位置。',
   'Connect the editor to a workspace first.': '当前编辑器尚未连接到工作区。',
   'Show editor and PDF': '返回并排编辑',
-  'Open this document in the TeXPane editor in Orca Desktop.':
-    '此视图需要在 Orca 桌面自定义编辑器框架中打开（当前客户端未提供文档会话）。请切换到 TeXPane 本地工作区模式，或在 Orca 桌面中启用 TeXPane 编辑器。',
-  'Orca cannot connect to the TeXPane worker.':
-    '当前宿主未提供插件请求接口，无法连接 TeXPane 工作进程。请使用 TeXPane 本地工作区模式。',
+  'Open this document in the TeXPane editor in Orca Desktop.': '请在 Orca 桌面版中使用 TeXPane 编辑器打开此文件。',
+  'Orca cannot connect to the TeXPane worker.': 'Orca 无法连接到 TeXPane 工作进程。',
   'Missing editor container.': '编辑器容器缺失，无法启动 TeXPane 编辑器。',
   'Make their contents distinct and reopen the file.': '请让各文件内容不同后再重新打开。',
-  'Use Orca Desktop or launch the standalone workspace with bin/texpane.':
-    '请使用 Orca 桌面版，或通过 bin/texpane 启动本地工作区。',
   'Line {0}, column {1}': '行 {0}，列 {1}',
   '{0} (unbound)': '{0}（未绑定源文件）',
   'Showing {0} ({1}). Compile to preview {2} ({3}).':
@@ -92,8 +86,6 @@ export const zhCN = {
   'Could not open the source file. {0}': '无法打开源文件：{0}',
   'Could not open {0}. Open it in Orca and use Go to source to reach line {1}.':
     '无法打开 {0}。请在 Orca 中打开该文件，再使用“定位源码”跳转到第 {1} 行。',
-  'Opened {0} at line {1}. If needed, switch to TeXPane to follow the jump.':
-    '已定位到 {0} 第 {1} 行。若系统打开源码视图，切换到 TeXPane 即可跳转。',
   'Could not locate the source. {0}': '无法定位源码：{0}',
   'Could not compile. {0}': '无法编译：{0}',
   'Could not stop compilation. {0}': '无法停止：{0}',

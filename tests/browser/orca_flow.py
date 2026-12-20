@@ -624,7 +624,9 @@ class Flow:
         forward, reverse = box("#forwardSyncBtn"), box("#reverseSyncBtn")
         assert forward["y"] + forward["height"] <= reverse["y"]
         for arrow in (forward, reverse):
-            assert abs(arrow["x"] + arrow["width"] / 2 - edge) < 2
+            assert source["right"] <= arrow["x"] <= edge, "sync control covers source scrollbar"
+        for selector in (".cm-scroller", ".pdf-container"):
+            assert page.locator(selector).evaluate("el => getComputedStyle(el).scrollbarWidth") == "thin"
         for delta in (80.0, 0.0):
             page.mouse.move(edge if delta > 0 else edge + 80.0, drag_y)
             page.mouse.down()
@@ -694,7 +696,10 @@ class Flow:
             stats = (entry.get("inputSummary") or {}).get("selection") or {}
             return stats.get("words", {}).get("body", {}).get("en") == 9
 
-        update = self.wait_new_rpc("texpane.editorLocation", before, selected, timeout=8)
+        update = self.wait_new_rpc("texpane.editorLocation", before,
+                                   lambda entry: entry["inputSummary"].get("selectionId"), timeout=8)
+        if update["inputSummary"].get("selection") is not None:
+            raise AssertionError("selection was parsed before a request")
         if "MAINFORWARDMARKER" in json.dumps(update["inputSummary"]):
             raise AssertionError("the editor sent selected text to the worker")
         current_state = self.host.rpc("texpane.getState", {})
@@ -704,13 +709,22 @@ class Flow:
             "generation": current_state["selection"]["generation"],
         }
         counted = self.host.rpc("texpane.wordCount", request)
+        reply = self.wait_new_rpc("texpane.editorLocation", before, selected, timeout=8)
+        if "MAINFORWARDMARKER" in json.dumps(reply["inputSummary"]):
+            raise AssertionError("the selection reply included source content")
         if counted["stats"]["words"]["body"] != {"en": 9, "zh": 0}:
             raise AssertionError(f"selection was not counted correctly: {counted}")
         before = len(self.host.state()["rpc"])
         page.keyboard.press("ArrowLeft")
         self.wait_new_rpc("texpane.editorLocation", before,
-                          lambda entry: entry["inputSummary"].get("selection") is None, timeout=8)
-        log("SELECTION_COUNT_OK same-line selection and clear")
+                          lambda entry: "selectionId" not in entry["inputSummary"]
+                          and entry["inputSummary"].get("selection") is None, timeout=8)
+        before = len(self.host.state()["rpc"])
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(450)
+        if any(entry["name"] == "texpane.editorLocation" for entry in self.host.state()["rpc"][before:]):
+            raise AssertionError("same-line cursor movement repeated a location report")
+        log("SELECTION_COUNT_OK on demand, same-line selection, clear and deduplication")
 
     def wait_sidebar_location(self, file: str, line: int):
         wait_for(
@@ -1170,11 +1184,7 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
     failure_evidence = None
     try:
         with sync_playwright() as pw:
-            launch_kwargs = {"headless": True, "args": ["--no-sandbox"]}
-            chromium_override = os.environ.get("TEXPANE_CHROMIUM")
-            if chromium_override:
-                launch_kwargs["executable_path"] = chromium_override
-            browser = pw.chromium.launch(**launch_kwargs)
+            browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
             context = browser.new_context(
                 viewport={"width": 1440, "height": 900}, device_scale_factor=1
             )
@@ -1182,6 +1192,22 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 # A non-default host locale must reach both accessible labels and button text.
                 localized, _ = flow.open_editor(context, "zh", "main.tex", locale="zh-CN")
                 flow.wait_editor_loaded(localized, "MAINFORWARDMARKER")
+                # Orca's automatic line height must leave both text and gutter rows readable.
+                localized.wait_for_selector('#app[data-binding="unique"], #app[data-binding="error"]')
+                layout = localized.evaluate("""() => {
+                    const lines = document.querySelectorAll('.cm-line');
+                    const numbers = document.querySelectorAll('.cm-lineNumbers .cm-gutterElement:not([style*="hidden"])');
+                    const spacing = rows => rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
+                    return {
+                        binding: document.querySelector('#app').dataset.binding,
+                        fallback: document.querySelector('#pdfFallback').textContent,
+                        fontSize: parseFloat(getComputedStyle(lines[0]).fontSize),
+                        text: spacing(lines),
+                        gutter: spacing(numbers)
+                    };
+                }""")
+                assert layout["binding"] == "unique", layout
+                assert layout["fontSize"] == 14 and min(layout["text"], layout["gutter"]) >= 14, layout
                 assert localized.locator("html").get_attribute("lang") == "zh-CN"
                 assert localized.locator("#compileBtn").get_attribute("aria-label") == "编译"
                 assert localized.locator("#compileBtn .build-label").inner_text() == "编译"
@@ -1203,6 +1229,12 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                         getComputedStyle(node).color !== getComputedStyle(line).color);
                 }""", timeout=6000)
                 flow.shot(main_page, "00-editor-open.png")
+
+                # Returning to a local Manual tab must re-read its generation even
+                # when the periodic automatic-build lease is disabled.
+                rpc_before_resume = len(host.state()["rpc"])
+                main_page.evaluate("window.dispatchEvent(new Event('focus'))")
+                flow.wait_new_rpc("texpane.getState", rpc_before_resume, timeout=8)
 
                 # ---- first compile through the editor UI ----
                 rpc_before_compile = len(host.state()["rpc"])
@@ -1236,11 +1268,39 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                     raise AssertionError("no .pdf-page elements after preview render")
                 flow.wait_page_canvas_rendered(main_page, 1, timeout=20)
                 flow.shot(main_page, "01-preview.png")
+
+                # Simulate a hidden document and advance only the idle page release timer.
+                before_idle = len(host.state()["rpc"])
+                main_page.evaluate("""() => {
+                    const schedule = window.setTimeout;
+                    let expire;
+                    window.setTimeout = (fn, ms, ...args) => {
+                        if (ms === 30000) expire = fn;
+                        return schedule(fn, ms, ...args);
+                    };
+                    try {
+                        Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'});
+                        document.dispatchEvent(new Event('visibilitychange'));
+                        const canvas = document.querySelector('.pdf-page canvas');
+                        if (!canvas.width || !expire) throw Error('Quick switch lost its raster or timer');
+                        expire();
+                        if (canvas.width || canvas.height) throw Error('Hidden preview retained its raster');
+                    } finally {
+                        window.setTimeout = schedule;
+                        delete document.visibilityState;
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }
+                }""")
+                flow.wait_page_canvas_rendered(main_page, 1, timeout=20)
+                assert not any(e["name"] == "texpane.pdfChunk" for e in host.state()["rpc"][before_idle:])
+                log("PREVIEW_RESUME_OK restored pixels without another PDF transfer")
                 log(
                     f"PREVIEW_OK rev={rev1} pdf_bytes={len(pdf1_bytes)} pages={info1['pages']} "
                     f"dom_pages={dom_pages} chunks={chunk_info1['chunks']}"
                 )
 
+                assert not main_page.locator(".pdf-page[title], #splitter[title], #pageIndicator[title]").count()
+                assert main_page.locator("#compileBtn").get_attribute("title") == "Compile"
                 flow.verify_editor_controls(main_page)
                 flow.check_selection_count(main_page)
 
@@ -1393,6 +1453,9 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 main_page.wait_for_selector(".pdf-sync-target", state="detached", timeout=2200)
 
                 # ---- reverse sync: double-click rendered marker text in PDF ----
+                # Use a non-default split and custom zoom to detect a reset on tab change.
+                main_page.evaluate("document.querySelector('#app').style.setProperty('--split', '54%')")
+                main_page.click("#zoomInBtn")
                 target_boxes = pdf_word_boxes(pdf1_path, "REVERSETARGETMARKER")
                 if len(target_boxes) != 1:
                     raise AssertionError(
@@ -1405,6 +1468,13 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 click_x, click_y = flow.ensure_pdf_point_visible(
                     main_page, target_box["page"], fx, fy
                 )
+                viewport = """() => {
+                    const pdf = document.querySelector('.pdf-container');
+                    return {top: pdf.scrollTop, left: pdf.scrollLeft,
+                            zoom: document.querySelector('#zoomLabel').textContent,
+                            width: document.querySelector('#editorHost').clientWidth};
+                }"""
+                before_jump = main_page.evaluate(viewport)
                 rpc_before_reverse = len(host.state()["rpc"])
                 main_page.mouse.dblclick(click_x, click_y)
                 reverse_entry = flow.wait_new_rpc(
@@ -1455,17 +1525,39 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 flow.wait_editor_init(rpc_before_target_open, "sections/target.tex", timeout=20)
                 active = flow.wait_active_marker(target_page, "REVERSETARGETMARKER", timeout=10)
                 flow.wait_sidebar_location("sections/target.tex", meta["target_reverse_line"])
-                # Wait for the target frame's own PDF preview (rev1) to render before the
-                # screenshot, and bring the marker's rendered PDF page into view alongside
-                # the selected source line.
+                # Verify the first rendered viewport before any manual scrolling.
                 flow.wait_preview_rendered(target_page, timeout=35)
                 flow.wait_page_canvas_rendered(target_page, target_box["page"], timeout=20)
-                flow.ensure_pdf_point_visible(target_page, target_box["page"], fx, fy)
+                after_jump = target_page.evaluate(viewport)
+                assert before_jump["zoom"] == after_jump["zoom"], (before_jump, after_jump)
+                for axis in ("top", "left", "width"):
+                    assert abs(before_jump[axis] - after_jump[axis]) <= 2, (before_jump, after_jump)
                 flow.shot(target_page, "03-reverse-sync-target.png")
                 log(
                     f"REVERSE_SYNC_OK file={target.get('file')} line={target.get('line')} "
                     f"opened={reverse_result.get('opened')} active={active}"
                 )
+
+                # Repeat into an already-open tab. Rapid duplicate events must issue
+                # one jump, restore its viewport and reuse the existing PDF document.
+                target_page.evaluate("""() => {
+                    window.originalPage = document.querySelector('.pdf-page');
+                    document.querySelector('#pdfContainer').scrollTop = 0;
+                }""")
+                before_live = len(host.state()["rpc"])
+                main_page.evaluate("""([x,y]) => {
+                    const el = document.elementFromPoint(x,y);
+                    for (let i = 0; i < 2; i++)
+                        el.dispatchEvent(new MouseEvent('dblclick', {bubbles:true, clientX:x, clientY:y}));
+                }""", [click_x, click_y])
+                flow.wait_new_rpc("texpane.reverseSync", before_live, timeout=8)
+                target_page.wait_for_function(
+                    "y => Math.abs(document.querySelector('#pdfContainer').scrollTop - y) <= 2",
+                    arg=before_jump["top"], timeout=5000)
+                assert target_page.evaluate("window.originalPage === document.querySelector('.pdf-page')")
+                live_requests = [e["name"] for e in host.state()["rpc"][before_live:]]
+                assert live_requests.count("texpane.reverseSync") == 1, live_requests
+                assert "texpane.pdfChunk" not in live_requests, live_requests
 
                 # ---- edit in target tab, save via simulated Orca Ctrl/Cmd+S, compile UI ----
                 flow.click_editor_line(target_page, "REVERSETARGETMARKER")
@@ -1563,6 +1655,28 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                     log("CJK_OK XeLaTeX Chinese-only canvas has rendered ink")
                 else:
                     log("CJK_SKIPPED requires XeLaTeX, kpsewhich, ctex and Fandol")
+
+                # The same frame must never migrate to a duplicate main in a sibling project.
+                duplicate = project / "other"
+                duplicate.mkdir()
+                shutil.copyfile(project / "main.tex", duplicate / "main.tex")
+                refreshed = host.rpc("texpane.refresh", {})
+                assert "other" in refreshed["selection"]["projects"]
+                panel = {"id": "texpane-panel-test", "surface": "panel", "contributionId": "texpane-panel"}
+                workspace_id = host.state()["workspaceId"]
+                selected = host.rpc("texpane.selectProject", {
+                    "workspaceId": workspace_id, "directory": "other", "generation": refreshed["selection"]["generation"],
+                }, panel=panel)
+                main_page.wait_for_selector('#app[data-binding="none"]', timeout=15000)
+                assert main_page.locator("#compileBtn").is_disabled()
+                assert not main_page.locator(".pdf-page canvas").count()
+                host.rpc("texpane.selectProject", {
+                    "workspaceId": workspace_id, "directory": ".", "generation": selected["selection"]["generation"],
+                }, panel=panel)
+                main_page.wait_for_selector('#app[data-binding="unique"]', timeout=15000)
+                main_page.wait_for_function("() => !document.querySelector('#compileBtn').disabled")
+                assert (project / "main.tex").read_bytes() == (duplicate / "main.tex").read_bytes()
+                log("BINDING_OK duplicate main stayed unbound until the original project returned")
 
                 # ---- bridge limits and browser cleanliness ----
                 limits = flow.check_clean_network_and_bridge()

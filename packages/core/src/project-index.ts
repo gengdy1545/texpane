@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { resolveTexInclude } from './tex-include.js';
 import {
   extractDocumentTitle,
   extractOutlineEvents,
@@ -118,6 +119,12 @@ export class ProjectIndex {
   private texByHash = new Map<string, Set<string>>();
   private dirty = new Set<string>();
   private resetting = false;
+  private revision = 0;
+
+  /** Track changes against the existing index, without a second hash table for word counts. */
+  get texRevision(): number {
+    return this.revision;
+  }
 
   beginReset(): void {
     this.resetting = true;
@@ -128,9 +135,23 @@ export class ProjectIndex {
   }
 
   reset(entries: Map<string, FileMetadata>, keepDirty: Iterable<string> = []): void {
+    const previous = this.entries;
     this.entries = new Map(entries);
     this.texByHash.clear();
-    for (const [rel, meta] of this.entries) this.addReverse(rel, meta);
+    let changed = false;
+    for (const [rel, meta] of this.entries) {
+      this.addReverse(rel, meta);
+      if (!changed && previous.get(rel)?.hash !== meta.hash && rel.toLowerCase().endsWith('.tex')) changed = true;
+    }
+    if (!changed) {
+      for (const rel of previous.keys()) {
+        if (!this.entries.has(rel) && rel.toLowerCase().endsWith('.tex')) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) this.revision++;
     this.dirty = new Set(keepDirty);
   }
 
@@ -154,6 +175,7 @@ export class ProjectIndex {
   }
 
   setEntry(rel: string, meta: FileMetadata): void {
+    if (this.entries.get(rel)?.hash !== meta.hash && rel.toLowerCase().endsWith('.tex')) this.revision++;
     this.removeReverse(rel);
     this.entries.set(rel, meta);
     this.addReverse(rel, meta);
@@ -161,7 +183,7 @@ export class ProjectIndex {
 
   deleteEntry(rel: string): void {
     this.removeReverse(rel);
-    this.entries.delete(rel);
+    if (this.entries.delete(rel) && rel.toLowerCase().endsWith('.tex')) this.revision++;
   }
 
   get(rel: string): FileMetadata | undefined {
@@ -219,26 +241,7 @@ export function buildOutlineFromIndex(index: ProjectIndex, mainFile: string | nu
   const resolveInclude = (currentFile: string, rawTarget: string): string | null => {
     const key = `${currentFile}\u0000${rawTarget}`;
     if (resolvedCache.has(key)) return resolvedCache.get(key) ?? null;
-    const raw = rawTarget.trim();
-    let result: string | null = null;
-    if (raw && raw.length <= 512) {
-      const dir = path.posix.dirname(currentFile);
-      const baseDir = dir === '.' ? '' : dir;
-      const tries = [raw, `${raw}.tex`];
-      for (const attempt of tries) {
-        try {
-          const joined = baseDir ? `${baseDir}/${attempt}` : attempt;
-          const rel = normalizeRelativePath(joined);
-          if (!rel.toLowerCase().endsWith('.tex')) continue;
-          if (index.get(rel)) {
-            result = rel;
-            break;
-          }
-        } catch {
-          continue;
-        }
-      }
-    }
+    const result = resolveTexInclude(currentFile, rawTarget, candidate => Boolean(index.get(candidate)));
     resolvedCache.set(key, result);
     return result;
   };

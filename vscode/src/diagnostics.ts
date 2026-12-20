@@ -63,7 +63,6 @@ export class ProjectDiagnostics implements vscode.Disposable {
       let resolved;
       try {
         resolved = await resolveAllowedProjectPath(rootReal, target, {
-          mustExist: true,
           extensions: ALLOWED_SOURCE_EXTENSIONS
         });
       } catch {

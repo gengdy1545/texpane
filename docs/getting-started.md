@@ -1,86 +1,71 @@
 # Getting started
 
-TeXPane 0.2.0 runs as an Orca plugin, a VS Code extension and a standalone browser workspace. Choose the host where you edit. Each route below installs TeXPane and builds the [showcase example](../examples/texpane), an English two-page multi-file document built with pdfLaTeX.
+Pick one host and build the [example project](../examples/texpane). The example uses pdfLaTeX and produces two pages. Copy the entire folder so `main.tex` can find `texpane-note.sty`, `sections/` and `figures/`.
 
-All hosts compile with `latexmk` and need SyncTeX and at least one of `pdflatex`, `xelatex` or `lualatex` on the machine that runs TeX. For a local project that is your computer. For an Orca remote project, a VS Code Remote SSH window or a remote browser workspace, it is the project host. The showcase builds with pdfLaTeX and needs the TeX Live collections `latex`, `latexrecommended`, `latexextra` and `fontsrecommended` (TeX Gyre Pagella, TeX Gyre Heros and Latin Modern Mono). Include any fonts, classes and bibliography tools your project uses.
+## Before you start
+
+Install a TeX distribution on the computer that holds your files. For the example, include the TeX Live collections `latex`, `latexrecommended`, `latexextra` and `fontsrecommended`, including TeX Gyre Pagella, TeX Gyre Heros and Latin Modern Mono. Check the tools in a terminal on that computer.
+
+```sh
+latexmk -v
+pdflatex --version
+synctex help
+```
+
+TeXPane supports pdfLaTeX, XeLaTeX and LuaLaTeX. For Chinese documents, try XeLaTeX with `ctex` and the Fandol fonts. The interface follows your host's language and supports English and Simplified Chinese.
+
+## Verify a download
+
+Get the package and `SHA256SUMS` from the same [release](https://github.com/gengdy1545/texpane/releases) or candidate build. For unreleased changes without a candidate, [build from source](#build-from-source).
+
+| Host | Package for 0.2.0 |
+| --- | --- |
+| [Orca Desktop](#orca-desktop) | `texpane-0.2.0-orca.zip` |
+| [VS Code](#vs-code) | `texpane-0.2.0.vsix` |
+
+In the download folder, set `file` to your package name. Continue only if the result says **OK**.
+
+```sh
+file=texpane-0.2.0-orca.zip
+awk -v file="$file" '$2 == file {print}' SHA256SUMS | shasum -a 256 -c -
+```
+
+On Linux, you can replace `shasum -a 256 -c -` with `sha256sum -c -`.
 
 ## Orca Desktop
 
-### Install
+1. In Orca Desktop 1.4.313 or later, install [TeXPane from the Orca directory](https://orca.dev/plugins/gengdy1545/texpane) or run `orca plugin install gengdy1545/texpane` for the latest published version. Both install as `gengdy1545.texpane`. Review the [worker permissions](../SECURITY.md#trust-boundaries) before enabling it.
+2. Open the example workspace and `main.tex`. In the TeXPane sidebar, check the [selected project](user-guide.md#choose-a-project), main file and pdfLaTeX engine.
+3. For a project you trust, turn on **Enable compilation**, save and click **Compile** above the PDF.
+4. Put the cursor in a paragraph and click **→** between the panes. Double-click the highlighted PDF text to return.
 
-Install Orca Desktop 1.4.313 or later. For local projects, install TeX on the computer running Orca. For a paired Orca Linux worktree, TeX and Node.js 24 or newer run on the project host, and the computer running Orca needs OpenSSH configured for that host; see [remote workspaces](remote-development.md#prerequisites).
+**Testing a ZIP or a local build.** Choose **Add plugin → From a folder** and select the extracted folder containing `orca-plugin.json` or your built `dist/orca-plugin`. Keep it in place. Orca identifies a fresh folder install as `local.texpane` and requests approval separately. If both copies are installed, enable only the one you want to use.
 
-For the 0.2.0 preview, [build the plugin from source](#build-from-source). If you have a candidate ZIP and its `SHA256SUMS`, verify the archive before extracting it.
-
-```sh
-# Linux
-line="$(grep '  texpane-0\.2\.0-orca\.zip$' SHA256SUMS)" && test -n "$line" && printf '%s\n' "$line" | sha256sum -c -
-# macOS
-line="$(grep '  texpane-0\.2\.0-orca\.zip$' SHA256SUMS)" && test -n "$line" && printf '%s\n' "$line" | shasum -a 256 -c -
-```
-
-For a ZIP, extract it only if the checksum matches. In Orca's plugin manager select **Add plugin → From a folder** and choose the extracted folder or `dist/orca-plugin` for a source build. Keep the folder in place while Orca uses it.
-
-Review the [worker permissions](../SECURITY.md) before approving. Enable compilation only for projects you trust. Disable any development copy before installing the release.
-
-### First document
-
-1. Open a local project. For a first build, copy the [showcase example](../examples/texpane) to a temporary folder and include its `sections` and `figures` directories.
-2. Open `main.tex` with TeXPane. If the workspace contains several projects, choose one under **Project**; see [Choose a project](user-guide.md#choose-a-project). Confirm the main file and choose **pdfLaTeX** as the engine.
-3. Turn on **Enable compilation** for this trusted example. Save and click **Compile** above the preview.
-4. Place the cursor in a paragraph and click **→**. Double-click the corresponding PDF text to return.
-
-For a Simplified Chinese document, choose **XeLaTeX** and install the `langchinese` TeX Live collection (`ctex` and the Fandol fonts). The interface is available in English and Simplified Chinese.
-
-### Remote project
-
-For a paired Orca Linux worktree, open the remote workspace and open the TeXPane panel. TeXPane reads Orca metadata without starting OpenSSH. If Orca cannot identify the workspace host, choose an **Environment**; otherwise the panel shows the verified environment directly. Click **Connect**. TeXPane starts a temporary matching service on the project host and removes it on disconnect. After connecting, choose a project inside the workspace. Compilation stays disabled until you enable it separately for a trusted project. See [remote workspaces](remote-development.md) for prerequisites, connection steps, recovery and security.
-
-Orca remote workspaces use only this managed SSH flow. The [browser workspace](browser-workspace.md) is a separate route that does not use the plugin.
+For a [paired Linux worktree](remote-development.md), configure OpenSSH on the desktop and install Node.js 22+ and TeX on the project host. Review the environment in the sidebar and click **Connect** before choosing a project. Switching workspaces preserves the session. Disconnecting removes its temporary settings and build output.
 
 ## VS Code
 
-Install VS Code 1.150 or later. Follow the [VS Code installation guide](vscode.md#install) to build or verify the VSIX and install it in VS Code. In a Remote SSH window, install the VSIX in that remote window so it runs in the workspace extension host on the project host. TeX tools must be on the workspace host.
-
-1. Open a trusted project folder and open a `.tex` file.
-2. Run **TeXPane: Select Main File**, **TeXPane: Select Compile Engine** and **TeXPane: Toggle Compilation**. Confirm compilation only for a trusted project.
-3. Run **TeXPane: Compile** and **TeXPane: Open Preview**. Use **TeXPane: Forward Sync to PDF** and double-click PDF text to return.
-
-See [VS Code](vscode.md) for checksum commands, Remote SSH installation, all commands, limits and troubleshooting.
-
-## Browser workspace
-
-The standalone server and browser workspace need no Orca or VS Code installation. On the project host, install Node.js 24 or newer and TeX. Follow the [server setup instructions](browser-workspace.md#install-the-server) to build from source or verify a candidate archive. Start the bundled server with the absolute project path and an explicit loopback port, then open the printed launch URL in a browser on the host. From another computer, forward the same loopback port over SSH first.
-
-In **Build settings**, choose the main document and engine, then turn on **Enable compilation** only for a trusted project. Use **Compile**, **Save** and **Go to PDF →**, and double-click PDF text to return to the source. See [browser workspace](browser-workspace.md) for install commands, SSH tunnel setup, recovery and security.
-
-## Interface language
-
-TeXPane follows Orca's UI language. It supports English and Simplified Chinese and falls back to English. The browser workspace uses the browser language. The VS Code extension follows the VS Code display language.
+1. In VS Code 1.150 or later, [install the VSIX](vscode.md#install) in the local or Remote SSH window where you will work.
+2. Open the trusted example folder and `main.tex`. Choose **TeXPane** in the Activity Bar, check the root and select **Enable Compilation**.
+3. Save and click **Open Preview** above the source, then **Compile** above the PDF. Use **Locate in PDF** above the source and double-click PDF text to return.
 
 ## If the preview is empty
 
-| Symptom | What to check |
+| Symptom | Next step |
 | --- | --- |
-| Compile is disabled in Orca | Open the correct local or connected remote workspace, choose a project and main file, and turn on **Enable compilation** for a trusted project. |
-| Compile is disabled in the browser workspace | Open **Build settings**, choose a main document and turn on **Enable compilation** for a trusted project. |
-| **TeXPane requires a trusted workspace** in VS Code | Trust the workspace. TeXPane is disabled in Restricted Mode. |
-| A tool works in the shell but fails in Orca | Check the PATH inherited by the desktop process. A GUI app may not load your shell profile. |
-| A TeX tool is missing in VS Code or a remote workspace | Install TeX tools on the workspace host. In a VS Code Remote SSH window or Orca remote workspace, that is the project host. |
-| A remote connection fails | See [managed SSH recovery](remote-development.md#recover-from-connection-problems) for Orca or [browser workspace troubleshooting](browser-workspace.md#troubleshooting) for the standalone server. |
-| The PDF looks outdated | Save, check the selected engine and main file, then open Diagnostics. Refresh reloads the existing PDF. |
-| The arrows do nothing | Build again to create matching SyncTeX data. Identical source files can prevent unique document identification. |
-| A character is missing | Check that the selected engine supports the document fonts. For Chinese text, choose XeLaTeX and install `ctex` and the Fandol fonts. |
+| Compile is disabled | Check the project and main file. Enable compilation only if you trust that directory. |
+| VS Code commands are missing | Check Workspace Trust and confirm the extension is installed on the workspace host. |
+| A tool works in the shell only | Check the PATH inherited by the desktop application or remote process. |
+| A build failed | Read the first diagnostic and install required classes or fonts. Check [project settings](configuration.md) if the engine is wrong. |
+| A remote connection fails | Follow [connection recovery](remote-development.md#recover-from-connection-problems). |
 
 ## Build from source
 
-Source builds need Node.js 24 and npm. Run the following commands to stage a development copy in `dist/orca-plugin`, then select it with **Add plugin → From a folder**. Keep the folder in place while Orca uses it.
+Use the full source checkout, Node.js 24+, npm, `zip` and `unzip`. Run `npm ci --ignore-scripts` once at the repository root. Choose the command for your host.
 
-```sh
-npm ci
-npm run plugin:stage
-```
+| Command | Output |
+| --- | --- |
+| `npm run plugin:stage` | Install `dist/orca-plugin` as a folder in Orca. |
+| `npm run package:vscode` | Install the VSIX under `dist/release/`. |
 
-Managed SSH does not require the standalone server archive. See [development](development.md) for all builds, tests and packaging.
-
-[User guide](user-guide.md) · [Configuration](configuration.md) · [VS Code](vscode.md) · [Remote workspaces](remote-development.md) · [Browser workspace](browser-workspace.md) · [Report a problem](../CONTRIBUTING.md)
+For the complete local test and packaging sequence see [Development](development.md).

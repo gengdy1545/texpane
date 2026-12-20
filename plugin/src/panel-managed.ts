@@ -18,6 +18,8 @@ const MANAGED_CODE_LIST: readonly ManagedConnectionCode[] = [
   'managed_target_changed',
   'managed_invalid_alias',
   'managed_node_required',
+  'managed_node_incompatible',
+  'managed_node_runtime_invalid',
   'managed_start_failed',
   'managed_tunnel_failed',
   'managed_timeout',
@@ -34,7 +36,7 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-export function asManagedConnectionCode(value: unknown): ManagedConnectionCode | null {
+function asManagedConnectionCode(value: unknown): ManagedConnectionCode | null {
   return typeof value === 'string' && MANAGED_CODE_SET.has(value) ? (value as ManagedConnectionCode) : null;
 }
 

@@ -20,7 +20,6 @@ import { isSafeRelativePath } from '../../packages/core/src/safe-paths.js';
 import { candidateMatchesFingerprint, isValidFingerprint, normalizeEditorText } from './fingerprint';
 import {
   RemoteConnectionManager,
-  WORKSPACE_IDLE_MS,
   remoteConnectionMessage,
   type RemoteConnectionLookup
 } from './remote-connection';
@@ -37,6 +36,7 @@ import {
 } from './workspace-backend';
 import {
   WorkspaceResolutionError,
+  canonicalizeLocalWorkspace,
   requestedWorkspaceId,
   resolveWorkspace,
   type ResolvedLocalWorkspace
@@ -67,6 +67,9 @@ import type {
   RemoteDisconnectInput,
   RevealInput,
   RevealResult,
+  PanelStatus,
+  PanelStatusRequest,
+  PreviewPosition,
   ReverseSyncInput,
   ReverseSyncResult,
   SelectProjectInput,
@@ -116,6 +119,9 @@ interface WorkspaceBinding {
 
 interface StoredEditorLocation extends EditorLocation {
   binding: number;
+  generation: number;
+  selectionId?: string;
+  pending?: { result: Promise<void>; finish: () => void };
   selection?: WordStats;
   selectionTooLarge?: boolean;
 }
@@ -133,7 +139,9 @@ const MAX_SELECTION_PATH_LENGTH = 1024;
 const MAX_SELECTION_BYTES = 48 * 1024;
 
 const sessions = new Map<string, WorkspaceSession>();
-const sessionOpens = new Map<string, Promise<WorkspaceSession>>();
+const sessionOpens = new Map<string, { ready: Promise<WorkspaceSession>; owners: Set<string> }>();
+// The projection never contains the file tree, logs, editor selections or SSH control tokens.
+const panelStates = new Map<string, PluginState>();
 const sessionWorkspaceIds = new Map<WorkspaceSession, Set<string>>();
 const pendingGotos = new Map<string, PendingGoto[]>();
 const lastEditorPath = new Map<string, string | null>();
@@ -146,7 +154,6 @@ let bindingSeq = 0;
 let activeOrca: WorkerOrca | null = null;
 let remoteConnections: RemoteConnectionManager | null = null;
 const workspaceSubscriptions: { dispose(): void }[] = [];
-const localIdle = new Map<WorkspaceSession, NodeJS.Timeout>();
 let focusedId: string | null = null;
 
 function stateDir(): string {
@@ -245,6 +252,27 @@ function readSelection(input: WordStats | null | undefined): WordStats | undefin
   return result;
 }
 
+// Coalesce concurrent requests and only accept a reply for the current selection.
+// A frame can disappear before replying. Bound that wait without keeping the worker alive.
+function requestSelection(workspaceId: string, location: StoredEditorLocation): Promise<void> {
+  if (location.pending) return location.pending.result;
+  let resolve!: () => void;
+  const result = new Promise<void>(done => {
+    resolve = done;
+  });
+  const finish = () => {
+    clearTimeout(timer);
+    delete location.pending;
+    resolve();
+  };
+  const timer = setTimeout(finish, 1500);
+  timer.unref?.();
+  location.pending = { result, finish };
+  const { generation, file, line, selectionId } = location;
+  post('texpane.selectionRequested', { workspaceId, generation, file, line, selectionId });
+  return result;
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -276,14 +304,13 @@ function requireRemotePanel(context: PanelRequestContext | undefined): string {
 }
 
 function clearWorkspaceCaches(workspaceId: string): void {
+  panelStates.delete(workspaceId);
   pendingGotos.delete(workspaceId);
   lastEditorPath.delete(workspaceId);
   editorLocations.delete(workspaceId);
 }
 
 function releaseLocalSession(session: WorkspaceSession): void {
-  clearTimeout(localIdle.get(session));
-  localIdle.delete(session);
   if (sessions.get(session.rootReal) === session) sessions.delete(session.rootReal);
   for (const id of sessionWorkspaceIds.get(session) ?? []) {
     bindings.delete(id);
@@ -293,29 +320,15 @@ function releaseLocalSession(session: WorkspaceSession): void {
   void session.close();
 }
 
-/** A resident worker must release background file watchers, including roots shared by several IDs. */
-function updateLocalIdle(session: WorkspaceSession, used = false): void {
-  const ids = sessionWorkspaceIds.get(session);
-  if (!ids) return;
-  const active = focusedId === null || ids.has(focusedId);
-  if (active || used) {
-    clearTimeout(localIdle.get(session));
-    localIdle.delete(session);
+function detachLocalWorkspace(id: string): void {
+  for (const { owners } of sessionOpens.values()) owners.delete(id);
+  for (const [session, ids] of sessionWorkspaceIds) {
+    if (ids.delete(id) && !ids.size) releaseLocalSession(session);
   }
-  if (active || localIdle.has(session)) return;
-  const timer = setTimeout(() => {
-    localIdle.delete(session);
-    const compile = session.current?.getState().compile;
-    if (compile?.running || compile?.queued) updateLocalIdle(session);
-    else releaseLocalSession(session);
-  }, WORKSPACE_IDLE_MS);
-  localIdle.set(session, timer.unref());
 }
 
 function stopObservingWorkspaces(): void {
   for (const sub of workspaceSubscriptions.splice(0)) sub.dispose();
-  for (const timer of localIdle.values()) clearTimeout(timer);
-  localIdle.clear();
   focusedId = null;
 }
 
@@ -330,9 +343,7 @@ function bindWorkspace(workspaceId: string, kind: 'local' | 'remote', key: strin
   const generation = ++bindingSeq;
   bindings.set(workspaceId, { kind, key, selectionKey: null, generation, exposedGeneration: null });
   clearWorkspaceCaches(workspaceId);
-  for (const [session, ids] of sessionWorkspaceIds) {
-    if (ids.delete(workspaceId)) updateLocalIdle(session);
-  }
+  detachLocalWorkspace(workspaceId);
   return generation;
 }
 
@@ -655,8 +666,8 @@ function localBackend(
     return current;
   };
   const requireSelectedGeneration = (): number => {
-    const selection = session.getState().selection;
-    if (!selection || selection.directory === null) throw selectionRequiredError();
+    const selection = session.getSelection();
+    if (selection.directory === null) throw selectionRequiredError();
     return selection.generation;
   };
   const observe = (state: ProjectState): SelectionObservation =>
@@ -709,7 +720,7 @@ function localBackend(
       const current = requireCurrent();
       await current.updateConfig(patch);
       ensureAnchored();
-      if (session.getState().selection?.generation !== generation) throw staleSelectionError();
+      if (session.getSelection().generation !== generation) throw staleSelectionError();
       return session.getState();
     },
     async compile(origin, generation) {
@@ -718,7 +729,7 @@ function localBackend(
       const current = requireCurrent();
       current.enqueueCompile(origin);
       ensureAnchored();
-      if (session.getState().selection?.generation !== generation) throw staleSelectionError();
+      if (session.getSelection().generation !== generation) throw staleSelectionError();
       return session.getState();
     },
     async stop(generation) {
@@ -727,7 +738,7 @@ function localBackend(
       const current = requireCurrent();
       current.stopCompile();
       ensureAnchored();
-      if (session.getState().selection?.generation !== generation) throw staleSelectionError();
+      if (session.getSelection().generation !== generation) throw staleSelectionError();
       return session.getState();
     },
     async wordCount(file, refresh, generation) {
@@ -741,7 +752,7 @@ function localBackend(
       }
       const report = await entry.counter.count(file, refresh);
       ensureAnchored();
-      if (session.getState().selection?.generation !== generation) throw staleSelectionError();
+      if (session.getSelection().generation !== generation) throw staleSelectionError();
       return report;
     },
     async locateByFingerprint(fingerprint) {
@@ -749,7 +760,7 @@ function localBackend(
       const expected = requireSelectedGeneration();
       const matches = await identifyByFingerprint(current, fingerprint);
       ensureAnchored();
-      if (session.getState().selection?.generation !== expected) throw staleSelectionError();
+      if (session.getSelection().generation !== expected) throw staleSelectionError();
       return matches;
     },
     async forwardSync(input) {
@@ -760,7 +771,7 @@ function localBackend(
         const hit = await current.forwardSync(input.file, input.line, input.column);
         checkSyncRevision(current, input.rev);
         ensureAnchored();
-        if (session.getState().selection?.generation !== expected) throw staleSelectionError();
+        if (session.getSelection().generation !== expected) throw staleSelectionError();
         return hit;
       } catch (err) {
         const code = (err as { code?: string })?.code ?? 'sync_failed';
@@ -775,7 +786,7 @@ function localBackend(
         const hit = await current.reverseSync(input.page, input.x, input.y);
         if (hit) checkSyncRevision(current, input.rev);
         ensureAnchored();
-        if (session.getState().selection?.generation !== expected) throw staleSelectionError();
+        if (session.getSelection().generation !== expected) throw staleSelectionError();
         return hit;
       } catch (err) {
         const code = (err as { code?: string })?.code ?? 'sync_failed';
@@ -793,7 +804,7 @@ function localBackend(
       const range = await current.readRevisionRange(rev, offset, length);
       if (!range) throw codedError('not_found', 'That PDF revision does not exist or is incomplete.');
       ensureAnchored();
-      if (session.getState().selection?.generation !== expected) throw staleSelectionError();
+      if (session.getSelection().generation !== expected) throw staleSelectionError();
       return {
         rev,
         offset: range.offset,
@@ -808,16 +819,18 @@ function localBackend(
       const expected = requireSelectedGeneration();
       const file = await resolveLocalTargetFile(current, raw);
       ensureAnchored();
-      if (session.getState().selection?.generation !== expected) throw staleSelectionError();
+      if (session.getSelection().generation !== expected) throw staleSelectionError();
       return file;
     },
-    async workspacePath(file, generation) {
+    async workspacePath(file, generation, rev) {
       ensureAnchored();
       const state = session.getState();
       if (observe(state) === 'stale') throw staleSelectionError();
       const selection = state.selection;
       if (!selection || selection.directory === null) throw selectionRequiredError();
       if (generation !== undefined && selection.generation !== generation) throw staleSelectionError();
+      if (rev !== undefined && state.pdf?.rev !== rev)
+        throw codedError('stale_revision', 'The PDF revision has changed.');
       ensureCurrent();
       return joinWorkspacePath(selection.directory, file);
     }
@@ -976,7 +989,7 @@ function remoteBackend(lookup: RemoteConnectionLookup): WorkspaceBackend {
       ensureCurrent();
       return file;
     },
-    async workspacePath(file, generation) {
+    async workspacePath(file, generation, rev) {
       const state = await callAnchored(() => latestState(() => lookup.client.getState()));
       const selection = state.selection;
       if (!selection) {
@@ -986,6 +999,8 @@ function remoteBackend(lookup: RemoteConnectionLookup): WorkspaceBackend {
         );
       }
       if (selection.directory === null) throw withWorkspaceId(selectionRequiredError(), workspaceId);
+      if (rev !== undefined && state.pdf?.rev !== rev)
+        throw codedError('stale_revision', 'The PDF revision has changed.');
       if (generation !== undefined && selection.generation !== generation) {
         throw withWorkspaceId(staleSelectionError(), workspaceId);
       }
@@ -1001,9 +1016,14 @@ async function getLocalBackend(orca: WorkerOrca, ws: ResolvedLocalWorkspace): Pr
   if (!session) {
     let opening = sessionOpens.get(ws.root);
     if (!opening) {
-      opening = (async () => {
+      const owners = new Set<string>();
+      const ready = (async () => {
         try {
           const created = await WorkspaceSession.open({ root: ws.root, stateDir: stateDir() });
+          if (!owners.size || activeOrca !== orca) {
+            await created.close();
+            throw codedError('cancelled', 'Workspace closed during startup.');
+          }
           sessions.set(ws.root, created);
           sessionWorkspaceIds.set(created, new Set<string>());
           created.on('state', state => {
@@ -1016,7 +1036,9 @@ async function getLocalBackend(orca: WorkerOrca, ws: ResolvedLocalWorkspace): Pr
               let pluginState: PluginState;
               try {
                 pluginState = toPluginState(state, id);
+                panelStates.set(id, pluginState);
               } catch {
+                panelStates.delete(id);
                 continue;
               }
               post('texpane.stateChanged', { workspaceId: id, state: pluginState });
@@ -1027,13 +1049,15 @@ async function getLocalBackend(orca: WorkerOrca, ws: ResolvedLocalWorkspace): Pr
           if (sessionOpens.get(ws.root) === opening) sessionOpens.delete(ws.root);
         }
       })();
+      opening = { ready, owners };
       sessionOpens.set(ws.root, opening);
     }
-    session = await opening;
+    opening.owners.add(ws.workspaceId);
+    session = await opening.ready;
+    if (!opening.owners.has(ws.workspaceId)) throw codedError('cancelled', 'Workspace closed during startup.');
   }
   const binding = bindWorkspace(ws.workspaceId, 'local', key);
-  const sessionState = session.getState();
-  observeSelection(ws.workspaceId, 'local', key, sessionState.selection);
+  observeSelection(ws.workspaceId, 'local', key, session.getSelection());
   const generation = bindings.get(ws.workspaceId)?.generation ?? binding;
   const ensureCurrent = (): void => {
     const current = bindings.get(ws.workspaceId);
@@ -1054,7 +1078,6 @@ async function getLocalBackend(orca: WorkerOrca, ws: ResolvedLocalWorkspace): Pr
     sessionWorkspaceIds.set(session, ids);
   }
   ids.add(ws.workspaceId);
-  updateLocalIdle(session, true);
   return localBackend(ws, session, generation, ensureCurrent, ensureAnchored);
 }
 
@@ -1123,6 +1146,7 @@ function toPluginState(state: ProjectState, workspaceId: string): PluginState {
     trusted: state.trusted,
     config: { ...state.config },
     ...(state.fallbackFiles?.length && !state.selection?.projects.length ? { hasFallbackFiles: true } : {}),
+    ...(state.wordSourceRevision !== undefined ? { wordSourceRevision: state.wordSourceRevision } : {}),
     mainFiles: state.mainFiles.slice(0, 50).map(candidate => ({ ...candidate })),
     mainFile: state.mainFile,
     outline: state.outline.slice(0, 400).map(item => ({ ...item })),
@@ -1134,6 +1158,34 @@ function toPluginState(state: ProjectState, workspaceId: string): PluginState {
     pdf: state.pdf ? { ...state.pdf } : null,
     selection: pluginSelectionFor(workspaceId, state.selection)
   };
+}
+
+// Only relay bounded layout numbers between editor frames. Never forward the
+// caller's object, arbitrary extra fields, or positions for a different PDF.
+function readPreview(value: PreviewPosition | undefined, rev: string | undefined): PreviewPosition | undefined {
+  if (!value || !rev || value.rev !== rev || rev.length > 64 || !value.viewport?.anchor) return;
+  const { split } = value;
+  const {
+    zoom,
+    zoomMode,
+    scrollLeft,
+    anchor: { page, fraction }
+  } = value.viewport;
+  if (
+    ![split, zoom, scrollLeft, page, fraction].every(Number.isFinite) ||
+    split < 22 ||
+    split > 78 ||
+    zoom < 0.2 ||
+    zoom > 5 ||
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    page > 1_000_000 ||
+    Math.abs(fraction) > 10 ||
+    Math.abs(scrollLeft) > 1e7 ||
+    (zoomMode !== 'fit' && zoomMode !== 'custom')
+  )
+    return;
+  return { rev, split, viewport: { zoom, zoomMode, scrollLeft, anchor: { page, fraction } } };
 }
 
 function prunePending(workspaceId: string): PendingGoto[] {
@@ -1151,12 +1203,12 @@ function enqueuePending(workspaceId: string, target: GotoTarget): void {
   pendingGotos.set(workspaceId, list.slice(-MAX_PENDING_GOTOS));
 }
 
-function takePendingForPath(workspaceId: string, filePath: string | null): GotoTarget | null {
+function takePendingForPath(workspaceId: string, filePath: string | null, jumpId?: number): GotoTarget | null {
   if (filePath === null) return null;
   const list = prunePending(workspaceId);
   let index = list.findIndex(entry => entry.target.file === filePath);
   if (index < 0) index = list.findIndex(entry => entry.target.file === null);
-  if (index < 0) return null;
+  if (index < 0 || (jumpId !== undefined && list[index]?.target.jumpId !== jumpId)) return null;
   const [entry] = list.splice(index, 1);
   if (list.length === 0) pendingGotos.delete(workspaceId);
   else pendingGotos.set(workspaceId, list);
@@ -1294,6 +1346,9 @@ export default function activate(orca: WorkerOrca): void {
         }
         post('texpane.remoteChanged', { workspaceId, connected });
       },
+      onStateSkipped: (workspaceId, connectionId) => {
+        if (bindings.get(workspaceId)?.key === remoteKey(connectionId)) panelStates.delete(workspaceId);
+      },
       onState: (workspaceId, connectionId, state) => {
         const key = remoteKey(connectionId);
         const binding = bindings.get(workspaceId);
@@ -1303,7 +1358,9 @@ export default function activate(orca: WorkerOrca): void {
         let pluginState: PluginState;
         try {
           pluginState = toPluginState(state, workspaceId);
+          panelStates.set(workspaceId, pluginState);
         } catch {
+          panelStates.delete(workspaceId);
           return;
         }
         post('texpane.stateChanged', { workspaceId, state: pluginState });
@@ -1318,32 +1375,127 @@ export default function activate(orca: WorkerOrca): void {
   );
   remoteConnections = connections;
   showConnections();
+  // Opt-in development measurements. Never log workspace ids, host names or file data.
+  const tracing = process.env.TEXPANE_TRACE_FOCUS === '1';
+  let focusAt = 0;
+  let focusSequence = 0;
   workspaceSubscriptions.push(
     orca.events.on('workspace.changed', ({ context }) => {
       const id = context?.workspaceId;
       // A null context is also sent during window transitions. It proves no change of target.
       if (!id || id === focusedId) return;
       focusedId = id;
-      connections.noteFocus(id);
-      for (const session of sessions.values()) updateLocalIdle(session);
+      if (tracing) {
+        focusAt = performance.now();
+        console.log(`[texpane.focus] event=${++focusSequence} at=${Date.now()}`);
+      }
+      connections.noteFocus(id, true);
     }),
     orca.events.on('workspace.removed', ({ workspaceId, workspaceListId }) => {
       const id = workspaceListId ?? workspaceId;
       if (!id) return;
+      if (id === focusedId) focusedId = null;
       connections.forgetWorkspace(id);
       bindings.delete(id);
       clearWorkspaceCaches(id);
-      for (const [session, ids] of sessionWorkspaceIds) {
-        if (ids.delete(id) && !ids.size) releaseLocalSession(session);
-      }
+      detachLocalWorkspace(id);
     })
   );
 
   orca.panels.handle(
     'texpane.remoteStatus',
-    async (input: WorkspaceRequest, context: PanelRequestContext): Promise<RemoteConnectionStatus> => {
+    async (input: PanelStatusRequest, context: PanelRequestContext): Promise<PanelStatus> => {
       const panelId = requireRemotePanel(context);
-      return connections.status(panelId, requestedWorkspaceId(input));
+      // Remounting a native panel must not repeat the focused workspace lookup.
+      // Only reuse the exact local row classified by this status request.
+      const requested = requestedWorkspaceId(input);
+      const started = tracing ? performance.now() : 0;
+      const sequence = focusSequence;
+      const sinceEvent = focusAt ? Math.round(started - focusAt) : null;
+      let resolvedAt = started;
+      let local: ResolvedLocalWorkspace | undefined;
+      let focus: string | undefined;
+      const status = await connections.status(panelId, requested, (id, row) => {
+        focus = id;
+        local = row;
+        if (tracing) resolvedAt = performance.now();
+      });
+      const validatedAt = tracing ? performance.now() : 0;
+      const trace = (source: string) => {
+        if (!tracing) return;
+        console.log(
+          '[texpane.focus]',
+          JSON.stringify({
+            event: sequence,
+            sinceEvent,
+            target: status.target,
+            source,
+            inventory: Math.round(resolvedAt - started),
+            validation: Math.round(validatedAt - resolvedAt),
+            state: Math.round(performance.now() - validatedAt)
+          })
+        );
+      };
+      if (input?.includeLocalState !== true || requested != null || !focus || status.target === 'none') {
+        trace('status');
+        return status;
+      }
+      // Use the exact target of this read, even for a disconnected SSH session.
+      // Do not attach this panel metadata to connection replies or control tokens.
+      const snapshot = { ...status, focusedWorkspaceId: focus };
+      if (status.target === 'remote' && bindings.get(focus)?.kind === 'local') {
+        bindings.delete(focus);
+        clearWorkspaceCaches(focus);
+        detachLocalWorkspace(focus);
+      }
+      if (status.target === 'remote' && status.phase === 'connected') {
+        // status() already verified this exact target. Read through that connection, never
+        // re-resolve an unpinned workspace between status and the panel's first render.
+        const lookup = connections.lookup(focus);
+        if (lookup) {
+          try {
+            const backend = remoteBackend(lookup);
+            // Only a verified stream can seed the remote cache. A missed event,
+            // disconnect or selection change forces a fresh authoritative read.
+            const streamed = panelStates.get(focus);
+            if (streamed) {
+              backend.ensureCurrent();
+              trace('stream');
+              return { ...snapshot, remoteState: withLocation(backend, streamed) };
+            }
+            const remoteState = await panelState(backend);
+            backend.ensureCurrent();
+            trace('fetch');
+            return { ...snapshot, remoteState };
+          } catch {
+            // Fall back to the regular read/retry path with the confirmed workspace ID.
+          }
+        }
+        trace('fallback');
+        return snapshot;
+      }
+      if (!local || status.target !== 'local') {
+        trace('status');
+        return snapshot;
+      }
+      try {
+        const workspace = await canonicalizeLocalWorkspace(local);
+        const backend = await getLocalBackend(orca, workspace);
+        backend.ensureCurrent();
+        let state = panelStates.get(focus);
+        const cached = !!state;
+        if (!state) {
+          state = toPluginState(await backend.getState(), focus);
+          backend.ensureCurrent();
+          panelStates.set(focus, state);
+        }
+        trace(cached ? 'cache' : 'session');
+        return { ...snapshot, localState: withLocation(backend, state) };
+      } catch {
+        // Preserve the normal getState retry and error handling on transient failures.
+        trace('fallback');
+        return snapshot;
+      }
     }
   );
 
@@ -1463,16 +1615,19 @@ export default function activate(orca: WorkerOrca): void {
     }
   );
 
-  orca.panels.handle('texpane.getState', async (input: WorkspaceRequest): Promise<StateWithEditorLocation> => {
-    const backend = await resolveBackend(orca, requestedWorkspaceId(input));
-    const state = await backend.getState();
-    const result: StateWithEditorLocation = {
-      ...toPluginState(state, backend.workspaceId),
-      workspaceId: backend.workspaceId
-    };
+  async function panelState(backend: WorkspaceBackend): Promise<StateWithEditorLocation> {
+    return withLocation(backend, toPluginState(await backend.getState(), backend.workspaceId));
+  }
+
+  function withLocation(backend: WorkspaceBackend, state: PluginState): StateWithEditorLocation {
+    const result = { ...state, workspaceId: backend.workspaceId };
     const stored = editorLocations.get(backend.workspaceId);
     if (!stored || stored.binding !== backend.binding) return result;
     return { ...result, editorLocation: { file: stored.file, line: stored.line } };
+  }
+
+  orca.panels.handle('texpane.getState', async (input: WorkspaceRequest): Promise<StateWithEditorLocation> => {
+    return panelState(await resolveBackend(orca, requestedWorkspaceId(input)));
   });
 
   orca.panels.handle('texpane.wordCount', async (input: WordCountInput): Promise<WordReport> => {
@@ -1490,6 +1645,12 @@ export default function activate(orca: WorkerOrca): void {
       throw codedError('unbound_document', 'Open a recognized source file in TeXPane first.');
     }
     if (input.scope === 'selection') {
+      if (current?.selectionId && !current.selection) {
+        await requestSelection(backend.workspaceId, current);
+        backend.ensureCurrent();
+        if (editorLocations.get(backend.workspaceId) !== current)
+          throw codedError('no_selection', 'The selection changed.');
+      }
       if (!current?.selection) {
         if (current?.selectionTooLarge) {
           throw codedError(
@@ -1634,6 +1795,26 @@ export default function activate(orca: WorkerOrca): void {
         };
       }
       matches = await backend.locateByFingerprint(fingerprint);
+      if (input.expectedPath !== undefined) {
+        const directory = selection.directory;
+        matches = matches.filter(file => joinWorkspacePath(directory, file) === input.expectedPath);
+        if (!matches.length) {
+          // A background tab from another project must not consume its jump or
+          // replace the active editor location with a same-content match.
+          return {
+            path: null,
+            match: 'none',
+            ambiguous: [],
+            mainFile: state.mainFile,
+            workspace: backend.name,
+            workspaceId: backend.workspaceId,
+            local: backend.kind === 'local',
+            pendingGoto: null,
+            selection,
+            code: 'document_mismatch'
+          };
+        }
+      }
       backend.ensureCurrent();
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -1701,6 +1882,9 @@ export default function activate(orca: WorkerOrca): void {
     const filePath = matches[0] ?? null;
     lastEditorPath.set(workspaceId, filePath);
     const pending = filePath ? takePendingForPath(workspaceId, filePath) : null;
+    // A successful recompile between editor.open and editorInit invalidates the
+    // preview coordinates, but the source line is still useful.
+    if (pending?.preview && pending.preview.rev !== currentState.pdf?.rev) delete pending.preview;
     return {
       path: filePath,
       match: filePath ? 'unique' : 'none',
@@ -1743,7 +1927,8 @@ export default function activate(orca: WorkerOrca): void {
     } catch {
       return null;
     }
-    if (filePath !== null) return takePendingForPath(backend.workspaceId, filePath);
+    if (filePath !== null) return takePendingForPath(backend.workspaceId, filePath, input.jumpId);
+    if (input.jumpId !== undefined) return null;
     const list = prunePending(backend.workspaceId);
     if (list.length === 0) return null;
     const entry = list.shift();
@@ -1762,24 +1947,50 @@ export default function activate(orca: WorkerOrca): void {
         throw codedError('invalid_params', 'Invalid editor location.');
       }
       const exposedGeneration = parseGeneration(input?.generation);
+      const selectionId = input.selectionId;
+      if (selectionId !== undefined && (typeof selectionId !== 'string' || !/^[0-9-]{1,48}$/.test(selectionId))) {
+        throw codedError('invalid_params', 'Invalid selection identifier.');
+      }
+      if (input.selection != null) {
+        const stats = readSelection(input.selection);
+        const current = editorLocations.get(requested);
+        if (
+          selectionId &&
+          current?.pending &&
+          current.generation === exposedGeneration &&
+          current.selectionId === selectionId &&
+          current.file === input.file &&
+          current.line === line
+        ) {
+          current.selection = stats;
+          current.pending.finish();
+        }
+        return { ok: true };
+      }
       const backend = await resolveBackend(orca, requested);
       const generation = translateSelectionGeneration(backend, exposedGeneration);
       await backend.verifyGeneration(generation);
       const file = await backend.resolveTargetFile(input.file);
       if (!file) throw codedError('invalid_params', 'A source file is required.');
-      const selection = readSelection(input.selection);
       backend.ensureCurrent();
-      const location: EditorLocation = { file, line };
+      const previous = editorLocations.get(backend.workspaceId);
+      const sameBinding = previous?.binding === backend.binding && previous.generation === exposedGeneration;
+      const selectionTooLarge = input.selectionTooLarge === true;
+      const sameSelection =
+        sameBinding && previous.selectionId === selectionId && previous.selectionTooLarge === selectionTooLarge;
+      if (sameSelection && previous.file === file && previous.line === line) return { ok: true };
+      previous?.pending?.finish();
+      const location = { file, line, generation: exposedGeneration };
       editorLocations.set(backend.workspaceId, {
         binding: backend.binding,
         ...location,
-        selection,
-        selectionTooLarge: input.selectionTooLarge === true
+        selectionId,
+        selectionTooLarge
       });
       post('texpane.editorLocation', {
         workspaceId: backend.workspaceId,
-        generation: exposedGeneration,
-        ...location
+        ...location,
+        ...(sameSelection && !selectionId ? { selectionChanged: false } : {})
       });
       return { ok: true };
     }
@@ -1805,67 +2016,97 @@ export default function activate(orca: WorkerOrca): void {
     return hit;
   });
 
-  orca.panels.handle('texpane.reverseSync', async (input: ReverseSyncInput): Promise<ReverseSyncResult> => {
-    const backend = await resolveBackend(orca, requestedWorkspaceId(input));
-    const page = input?.page;
-    const x = input?.x;
-    const y = input?.y;
-    if (!Number.isInteger(page) || (page as number) < 1) {
-      throw codedError('invalid_params', 'Invalid page number.');
-    }
-    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
-      throw codedError('invalid_params', 'Invalid PDF coordinates.');
-    }
-    const hit = await backend.reverseSync({
-      rev: typeof input?.rev === 'string' ? input.rev : undefined,
-      page: page as number,
-      x,
-      y
-    });
-    if (!hit) {
-      backend.ensureCurrent();
-      return { target: null, opened: false, workspaceId: backend.workspaceId };
-    }
-    const file = await backend.resolveTargetFile(hit.file);
-    if (!file) {
-      backend.ensureCurrent();
-      return { target: null, opened: false, workspaceId: backend.workspaceId };
-    }
-    backend.ensureCurrent();
-    const target = normalizeTarget({ file, line: hit.line, column: hit.column });
-    // A bound frame handles the reply itself. Broadcasting and queuing the
-    // same jump would refocus it twice and replay it on the next file open.
-    if (input.sourceFile === file) {
-      takePendingForPath(backend.workspaceId, file);
-      return { target, opened: false, workspaceId: backend.workspaceId };
-    }
-    enqueuePending(backend.workspaceId, target);
-    // Last initialized tab may no longer have focus. Prefer the requesting frame.
-    const current = input.sourceFile ?? lastEditorPath.get(backend.workspaceId) ?? null;
-    let opened = false;
-    let openError: string | undefined;
-    if (current !== file) {
-      try {
-        const openPath = await backend.workspacePath(file);
-        backend.ensureCurrent();
-        await orca.host.call('editor.open', { workspaceId: backend.workspaceId, path: openPath });
-        opened = true;
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if (code === 'cancelled' || code === 'stale_selection' || code === 'no_project') throw err;
-        opened = false;
-        openError = manualOpenMessage(file);
+  // Reserve the order before any asynchronous workspace lookup. A slow SyncTeX
+  // response must not open a tab once a more recent jump has taken its place.
+  // An editor can survive an idle worker restart.
+  let nextJumpId = Date.now();
+  const latestJump = new Map<string | null, number>();
+  orca.panels.handle(
+    'texpane.reverseSync',
+    async (input: ReverseSyncInput, context: PanelRequestContext): Promise<ReverseSyncResult> => {
+      const requested = requestedWorkspaceId(input) ?? null;
+      const page = input?.page;
+      const x = input?.x;
+      const y = input?.y;
+      if (!Number.isInteger(page) || (page as number) < 1) {
+        throw codedError('invalid_params', 'Invalid page number.');
       }
-      backend.ensureCurrent();
+      if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+        throw codedError('invalid_params', 'Invalid PDF coordinates.');
+      }
+      const jumpId = ++nextJumpId;
+      latestJump.set(requested, jumpId);
+      try {
+        const backend = await resolveBackend(orca, requested);
+        const generation =
+          input.generation === undefined
+            ? undefined
+            : translateSelectionGeneration(backend, parseGeneration(input.generation));
+        const checkJump = (): void => {
+          if (context?.signal?.aborted || latestJump.get(requested) !== jumpId) {
+            throw codedError('cancelled', 'The source jump was superseded.');
+          }
+          backend.ensureCurrent();
+        };
+        checkJump();
+        const hit = await backend.reverseSync({
+          rev: typeof input?.rev === 'string' ? input.rev : undefined,
+          page: page as number,
+          x,
+          y
+        });
+        checkJump();
+        if (!hit) return { target: null, opened: false, workspaceId: backend.workspaceId };
+        const file = await backend.resolveTargetFile(hit.file);
+        checkJump();
+        if (!file) return { target: null, opened: false, workspaceId: backend.workspaceId };
+        const target = normalizeTarget({ file, line: hit.line, column: hit.column });
+        // A bound frame handles the reply itself. Broadcasting and queuing the
+        // same jump would refocus it twice and replay it on the next file open.
+        if (input.sourceFile === file) {
+          takePendingForPath(backend.workspaceId, file);
+          return { target, opened: false, workspaceId: backend.workspaceId };
+        }
+        const preview = readPreview(input.preview, input.rev);
+        if (input.generation !== undefined) target.jumpId = jumpId;
+        if (preview) target.preview = preview;
+        // Last initialized tab may no longer have focus. Prefer the requesting frame.
+        const current = input.sourceFile ?? lastEditorPath.get(backend.workspaceId) ?? null;
+        let opened = false;
+        let openError: string | undefined;
+        const openPath = current !== file ? await backend.workspacePath(file, generation, input.rev) : null;
+        checkJump();
+        enqueuePending(backend.workspaceId, target);
+        if (openPath !== null) {
+          try {
+            await orca.host.call('editor.open', { workspaceId: backend.workspaceId, path: openPath });
+            opened = true;
+          } catch (err) {
+            const code = (err as { code?: string })?.code;
+            if (code === 'cancelled' || code === 'stale_selection' || code === 'no_project') {
+              if (target.jumpId) takePendingForPath(backend.workspaceId, file, target.jumpId);
+              throw err;
+            }
+            openError = manualOpenMessage(file);
+          }
+          if (target.jumpId && (context?.signal?.aborted || latestJump.get(requested) !== jumpId)) {
+            takePendingForPath(backend.workspaceId, file, target.jumpId);
+          }
+          checkJump();
+        }
+        const exposed = exposedGenerationOf(backend);
+        // editorInit may have already consumed the jump while editor.open was pending.
+        if (exposed !== null && prunePending(backend.workspaceId).some(entry => entry.target === target)) {
+          post('texpane.goto', { workspaceId: backend.workspaceId, generation: exposed, target });
+        }
+        return openError
+          ? { target, opened, workspaceId: backend.workspaceId, error: openError }
+          : { target, opened, workspaceId: backend.workspaceId };
+      } finally {
+        if (latestJump.get(requested) === jumpId) latestJump.delete(requested);
+      }
     }
-    const exposed = exposedGenerationOf(backend);
-    if (exposed !== null) {
-      post('texpane.goto', { workspaceId: backend.workspaceId, generation: exposed, target });
-    }
-    return openError
-      ? { target, opened, workspaceId: backend.workspaceId, error: openError }
-      : { target, opened, workspaceId: backend.workspaceId };
-  });
+  );
 
   orca.panels.handle('texpane.pdfChunk', async (input: PdfChunkInput): Promise<PdfChunkResult> => {
     const backend = await resolveBackend(orca, requestedWorkspaceId(input));
@@ -1894,11 +2135,12 @@ export async function deactivate(): Promise<void> {
   remoteConnections = null;
   activeOrca = null;
   await closing;
-  await Promise.allSettled(sessionOpens.values());
+  await Promise.allSettled([...sessionOpens.values()].map(entry => entry.ready));
   const active = [...sessions.values()];
   sessions.clear();
   sessionOpens.clear();
   sessionWorkspaceIds.clear();
+  panelStates.clear();
   pendingGotos.clear();
   lastEditorPath.clear();
   editorLocations.clear();

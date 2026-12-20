@@ -1,6 +1,6 @@
 /**
- * Builds the strict-CSP HTML document for the VS Code preview webview. Only the bundled preview
- * script and stylesheet are loaded; no workspace data, paths or inline scripts enter the page.
+ * Builds the strict-CSP HTML document for the VS Code preview webview. It loads the bundled
+ * PDF assets, preview script and stylesheet without embedding workspace data or inline scripts.
  */
 import { resolveUiLocale, type UiLocale } from '../../packages/editor/src/locale.js';
 import { previewTranslator } from './preview-i18n.js';
@@ -8,8 +8,10 @@ import { previewTranslator } from './preview-i18n.js';
 export interface PreviewHtmlOptions {
   /** `webview.cspSource` for the current webview. */
   cspSource: string;
-  /** Per-load random nonce for the script and stylesheet elements. */
+  /** Per-load random nonce for both scripts and the stylesheet. */
   nonce: string;
+  /** `webview.asWebviewUri` URL of the offline CMaps and standard fonts. */
+  assetsUri: string;
   /** `webview.asWebviewUri` URL of the bundled `dist/preview.js`. */
   scriptUri: string;
   /** `webview.asWebviewUri` URL of the bundled `dist/preview.css`. */
@@ -73,9 +75,7 @@ export function buildPreviewHtml(options: PreviewHtmlOptions): string {
   const styleUri = escapeHtml(options.styleUri);
   const nonce = escapeHtml(options.nonce);
   const lang = htmlLang(locale);
-  const goToSourceTitle = escapeHtml(
-    t('Show the source for the reading position. Double-click the PDF for a specific point.')
-  );
+  const goToSourceTitle = escapeHtml(t('Jump to source'));
 
   return `<!doctype html>
 <html lang="${lang}">
@@ -90,21 +90,33 @@ export function buildPreviewHtml(options: PreviewHtmlOptions): string {
     <main id="app" class="preview-app" data-pdf="empty">
       <header id="toolbar" class="toolbar" role="toolbar" aria-label="${escapeHtml(t('PDF preview toolbar'))}">
         <div class="toolbar-group toolbar-start">
+          <button id="compileBtn" class="icon-btn build-btn" type="button" disabled
+            title="${escapeHtml(t('Compile'))}" aria-label="${escapeHtml(t('Compile'))}">
+            ${icon('M7 5v14l12-7z')}
+            ${icon('M6 6h12v12H6z')}
+            <span id="compileLabel">${escapeHtml(t('Compile'))}</span>
+          </button>
           <button
-            id="goToSourceBtn"
-            class="icon-btn"
+            id="goToSourceBtn" hidden
+            class="icon-btn source-btn"
             type="button"
             disabled
             title="${goToSourceTitle}"
             aria-label="${escapeHtml(t('Go to source'))}"
           >
-            ${icon('M20 12H4m6-6-6 6 6 6')}
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path d="M44 86h68l1 24h-6q-2-16-15-16h-6v59q0 8 13 8v6H57v-6q13 0 13-8V94h-6q-13 0-15 16h-6Z" fill="currentColor" stroke="none"
+                transform="translate(.65 2) scale(.126 .14) translate(-43 -86)" />
+              <circle cx="11.6" cy="11.5" r="2.65" />
+              <path d="M11.6 7.4v1.8m0 4.6V15.5m-4-4h1.7m4.6 0h1.6" />
+            </svg>
+            <span>${escapeHtml(t('Go to source'))}</span>
           </button>
           <span id="loadStatus" class="load-status" role="status" aria-live="polite"></span>
         </div>
         <span class="spacer"></span>
-        <div class="toolbar-group toolbar-end">
-          <span id="pageIndicator" class="page-indicator" title="${escapeHtml(t('Current page / total pages'))}"
+        <div id="pdfTools" class="toolbar-group toolbar-end" hidden>
+          <span id="pageIndicator" class="page-indicator" aria-label="${escapeHtml(t('Current page / total pages'))}"
             >- / -</span
           >
           <button
@@ -154,9 +166,8 @@ export function buildPreviewHtml(options: PreviewHtmlOptions): string {
           </button>
         </div>
       </header>
-      <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
-      <div id="notice" class="notice" role="alert" hidden></div>
       <section id="pdfPane" class="pdf-pane">
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
         <div
           id="pdfContainer"
           class="pdf-container"
@@ -165,6 +176,7 @@ export function buildPreviewHtml(options: PreviewHtmlOptions): string {
         ></div>
       </section>
     </main>
+    <script nonce="${nonce}" src="${escapeHtml(options.assetsUri)}"></script>
     <script nonce="${nonce}" src="${scriptUri}"></script>
   </body>
 </html>

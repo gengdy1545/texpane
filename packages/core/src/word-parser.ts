@@ -501,7 +501,7 @@ class WordParser {
         return nameEnd;
       case 'input':
       case 'include':
-        return this.handleInclude(cmdStart, nameEnd, end);
+        return this.handleInclude(nameEnd, end);
       case 'begin':
         return this.handleBegin(nameEnd, end, acc, ctx);
       case 'end':
@@ -737,7 +737,7 @@ class WordParser {
     return g2 ? g2.end : g1.end;
   }
 
-  private handleInclude(start: number, nameEnd: number, end: number): number {
+  private handleInclude(nameEnd: number, end: number): number {
     const p = this.skipSpaces(nameEnd, end);
     let raw: string;
     let after: number;
@@ -762,7 +762,7 @@ class WordParser {
       return after;
     }
     this.flushChunk();
-    this.pushEvent({ kind: 'include', path: raw, start, end: after });
+    this.pushEvent({ kind: 'include', path: raw });
     return after;
   }
 

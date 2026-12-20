@@ -8,6 +8,7 @@ import type {
   ProjectSelection,
   SyncForwardResult
 } from '@texpane/core';
+import type { PdfViewport } from '@texpane/editor';
 import type { DocumentFingerprint } from './fingerprint';
 import type { WordReport, WordScope, WordStats } from '../../packages/core/src/word-count-types.js';
 
@@ -22,7 +23,16 @@ export interface WordCountInput {
   generation: number;
 }
 
+export interface PreviewPosition {
+  rev: string;
+  viewport: PdfViewport;
+  split: number;
+}
+
 export interface GotoTarget {
+  /** Included only on cross-file navigation inside the same selection. */
+  preview?: PreviewPosition;
+  jumpId?: number;
   file: string | null;
   line: number;
   column?: number | null;
@@ -72,7 +82,7 @@ export interface SelectProjectInput extends WorkspaceRequest {
   generation: number;
 }
 
-export type EditorMatch = 'unique' | 'ambiguous' | 'none' | 'unavailable';
+type EditorMatch = 'unique' | 'ambiguous' | 'none' | 'unavailable';
 
 export interface EditorConnection {
   connected: boolean;
@@ -81,6 +91,8 @@ export interface EditorConnection {
 }
 
 export interface EditorInitInput extends WorkspaceRequest {
+  /** First confirmed workspace-relative path for the lifetime of this document frame. */
+  expectedPath?: string;
   fingerprint: DocumentFingerprint;
 }
 
@@ -130,12 +142,15 @@ export interface EditorLocationEvent extends EditorLocation {
   workspaceId: string;
   /** Selection generation the reporting editor frame is bound to. */
   generation: number;
+  /** Opaque frame-local selection token. No text or offsets leave the editor. */
+  selectionId?: string;
   selection?: WordStats | null;
+  selectionChanged?: boolean;
   selectionTooLarge?: boolean;
 }
 
 /** Compile state sent to the plugin UI, without the raw compiler log tail. */
-export type PluginCompileState = Omit<CompileState, 'logTail'>;
+type PluginCompileState = Omit<CompileState, 'logTail'>;
 
 /**
  * Bounded project state shared with the panel and editor frames. It deliberately omits the
@@ -144,6 +159,7 @@ export type PluginCompileState = Omit<CompileState, 'logTail'>;
  */
 export interface PluginState {
   hasFallbackFiles?: boolean;
+  wordSourceRevision?: number;
   trusted: boolean;
   config: ProjectConfig;
   mainFiles: MainCandidate[];
@@ -182,6 +198,7 @@ export interface ConsumeGotoInput extends WorkspaceRequest {
   /** Selection generation the consuming editor frame is bound to. */
   generation: number;
   path?: string | null;
+  jumpId?: number;
 }
 
 export interface PdfChunkInput extends WorkspaceRequest {
@@ -210,7 +227,9 @@ export type ForwardSyncOutput = SyncForwardResult | null;
 
 export interface ReverseSyncInput extends WorkspaceRequest {
   rev?: string;
-  sourceFile?: string;
+  sourceFile?: string | null;
+  generation?: number;
+  preview?: PreviewPosition;
   page: number;
   x: number;
   y: number;
@@ -223,7 +242,7 @@ export interface ReverseSyncResult {
   error?: string;
 }
 
-export type RemoteConnectionTarget = 'none' | 'local' | 'remote';
+type RemoteConnectionTarget = 'none' | 'local' | 'remote';
 export type RemoteConnectionPhase = 'idle' | 'connecting' | 'connected' | 'retry' | 'disconnected';
 
 /** Sanitized failure codes for the managed SSH connection flow. */
@@ -233,6 +252,8 @@ export type ManagedConnectionCode =
   | 'managed_target_changed'
   | 'managed_invalid_alias'
   | 'managed_node_required'
+  | 'managed_node_incompatible'
+  | 'managed_node_runtime_invalid'
   | 'managed_start_failed'
   | 'managed_tunnel_failed'
   | 'managed_timeout'
@@ -268,7 +289,19 @@ export type RemoteConnectionErrorCode =
   | 'remote_not_connected'
   | ManagedConnectionCode;
 
-/** Sanitized connection state; never includes workspace ids, paths, origins or tokens. */
+export interface PanelStatusRequest extends WorkspaceRequest {
+  includeLocalState?: boolean;
+}
+
+export interface PanelStatus extends RemoteConnectionStatus {
+  /** Panel-only focus metadata, independent of connection and project availability. */
+  focusedWorkspaceId?: string;
+  localState?: StateWithEditorLocation;
+  /** Only after live binding and current focus have both been revalidated. */
+  remoteState?: StateWithEditorLocation;
+}
+
+/** Sanitized connection state; never includes workspace ids, paths, origins or credentials. */
 export interface RemoteConnectionStatus {
   target: RemoteConnectionTarget;
   phase: RemoteConnectionPhase;
@@ -339,7 +372,7 @@ declare module 'orca' {
     'texpane.pdfChunk': { input: PdfChunkInput; output: PdfChunkResult };
     'texpane.forwardSync': { input: ForwardSyncInput; output: ForwardSyncOutput };
     'texpane.reverseSync': { input: ReverseSyncInput; output: ReverseSyncResult };
-    'texpane.remoteStatus': { input: WorkspaceRequest; output: RemoteConnectionStatus };
+    'texpane.remoteStatus': { input: PanelStatusRequest; output: PanelStatus };
     'texpane.remoteDisconnect': { input: RemoteDisconnectInput; output: RemoteConnectionStatus };
     'texpane.managedDiscover': { input: ManagedDiscoverInput; output: ManagedDiscoveryResult };
     'texpane.managedConnect': { input: ManagedConnectInput; output: RemoteConnectionStatus };
@@ -348,6 +381,7 @@ declare module 'orca' {
     'texpane.stateChanged': StateChangedEvent;
     'texpane.goto': GotoEvent;
     'texpane.editorLocation': EditorLocationEvent;
+    'texpane.selectionRequested': EditorLocationEvent & { selectionId: string };
     'texpane.remoteChanged': RemoteChangedEvent;
   }
 }

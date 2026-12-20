@@ -10,7 +10,7 @@ import {
   type ReadingPosition
 } from '@texpane/editor';
 import type { ProjectSelection } from '@texpane/core';
-import type { PluginState } from '../protocol';
+import type { EditorLocationEvent, PluginState } from '../protocol';
 import { computeFingerprint } from '../fingerprint';
 import type {
   EditorConnection,
@@ -18,13 +18,14 @@ import type {
   ForwardSyncOutput,
   GotoTarget,
   PdfChunkResult,
+  PreviewPosition,
   RemoteChangedEvent,
   ReverseSyncResult,
   StateChangedEvent,
   GotoEvent
 } from '../protocol';
 import { decodeDocument, encodeDocument, mergeLatexText } from './sync';
-import { selectionInfo } from './selection-info';
+import { MAX_SELECTION_LENGTH, selectionInfo } from './selection-info';
 import { selectionChanged, selectionHasProject, selectionIdentity } from './selection';
 import { isRemoteChangeForWorkspace, parseRemoteChanged, resolveInitIdentity } from './remote-lifecycle';
 
@@ -76,6 +77,9 @@ let bindRetry: number | undefined;
 let checkingConnection = false;
 let stateReadFailed = false;
 let currentPath: string | null = null;
+// Orca keeps saving this document through its original host session, even when
+// the sidebar selects another project with an identical source file.
+let confirmedWorkspacePath: string | undefined;
 /** Workspace this frame is pinned to; once known it never falls back to the focused workspace. */
 let pinnedWorkspaceId: string | null = null;
 /** Active workspace for requests; null while unavailable/disconnected/unbound. */
@@ -102,6 +106,9 @@ let bindNotice: { text: string; tone: 'warning' | 'danger' } | null = null;
 let readOnlyNotice = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let syncSeq = 0;
+let pendingPreview: PreviewPosition | null = null;
+let lastJumpId = 0;
+let reverseJump: { key: string; at: number; controller: AbortController; pending: boolean } | null = null;
 let locationTimer: number | null = null;
 const bufferedEvents: BufferedEvent[] = [];
 
@@ -197,11 +204,22 @@ function clearLocationTimer(): void {
   }
 }
 
-// Best-effort cursor tracking for a uniquely bound, visible TeXPane frame.
-// Report coordinates and aggregate counts only. The selection stays in this frame.
+// Empty selections on the same line are identical for the sidebar. Keep range
+// coordinates local and defer parsing until the sidebar actually asks for a count.
+let lastLocation: { file: string; line: number; from: number; to: number; selectionId?: string } | null = null;
+
+function sameLocation(): boolean {
+  if (!lastLocation || !editor || currentPath !== lastLocation.file || lastCursor.line !== lastLocation.line)
+    return false;
+  const { from, to } = editor.getSelectionRange();
+  return from === to
+    ? lastLocation.from === lastLocation.to
+    : from === lastLocation.from && to === lastLocation.to;
+}
+
 function scheduleEditorLocation(): void {
   clearLocationTimer();
-  if (!canReportLocation()) return;
+  if (!canReportLocation() || sameLocation()) return;
   locationTimer = window.setTimeout(() => {
     locationTimer = null;
     void reportEditorLocation();
@@ -209,25 +227,54 @@ function scheduleEditorLocation(): void {
 }
 
 async function reportEditorLocation(): Promise<void> {
-  if (!canReportLocation() || !editor) return;
-  const ws = workspaceId;
-  const file = currentPath;
+  if (!canReportLocation() || !editor || !workspaceId || !currentPath || !currentSelection || sameLocation())
+    return;
   const line = lastCursor.line;
-  const selection = currentSelection;
-  if (!ws || !file || !selection || !Number.isInteger(line) || line < 1) return;
-  // Every report carries the bound selection generation and statistics so same-line
-  // selection changes and clearing reach the sidebar without crossing projects.
+  if (!Number.isInteger(line) || line < 1) return;
+  const { from, to } = editor.getSelectionRange();
+  const selectionTooLarge = to - from > MAX_SELECTION_LENGTH;
+  const selectionId =
+    to > from && !selectionTooLarge ? crypto.getRandomValues(new Uint32Array(4)).join('-') : undefined;
+  const location = { file: currentPath, line, from, to, selectionId };
+  lastLocation = location;
   try {
     await request('texpane.editorLocation', {
-      workspaceId: ws,
-      generation: selection.generation,
-      file,
+      workspaceId,
+      generation: currentSelection.generation,
+      file: currentPath,
       line,
-      ...selectionInfo(editor)
+      ...(selectionId ? { selectionId } : {}),
+      selectionTooLarge,
+      selection: null
     });
   } catch {
-    /* location tracking is best effort */
+    if (lastLocation === location) lastLocation = null;
   }
+}
+
+function sendSelectionStats(payload: unknown): void {
+  const input = payload as Partial<EditorLocationEvent> | null;
+  if (
+    !canReportLocation() ||
+    !editor ||
+    !input?.selectionId ||
+    input.workspaceId !== workspaceId ||
+    input.generation !== currentSelection?.generation ||
+    input.file !== currentPath ||
+    input.selectionId !== lastLocation?.selectionId ||
+    !sameLocation()
+  )
+    return;
+  const { selection } = selectionInfo(editor);
+  if (selection)
+    void request('texpane.editorLocation', {
+      workspaceId,
+      generation: input.generation,
+      file: currentPath,
+      line: lastCursor.line,
+      selectionId: input.selectionId,
+      selection
+    }).catch(() => undefined);
 }
 
 function updateWorkspaceLabel(): void {
@@ -293,7 +340,12 @@ function applyState(state: PluginState): void {
     compileBtn.disabled = !running && (!state.trusted || !state.mainFile || !selectionHasProject(state.selection));
   }
   showCompileBanner(state.compile.errorSummary ?? null, 'danger');
-  if (!suppressAutoPdf && state.pdf && state.pdf.rev !== attemptedPdfRev) {
+  if (
+    !suppressAutoPdf &&
+    document.visibilityState === 'visible' &&
+    state.pdf &&
+    state.pdf.rev !== attemptedPdfRev
+  ) {
     void startPdfLoad(state.pdf.rev);
   }
   updateBuildState(lastState);
@@ -370,7 +422,7 @@ function describeBuildStatus(state: PluginState | null): BuildStatusView {
       detail: t('Enable compilation in the sidebar.')
     };
   if (pdf || state.compile.status === 'success') {
-    return { kind: 'success', label: t('Compiled'), detail: t('The preview is up to date.') };
+    return { kind: 'success', label: t('Compiled'), detail: t('Preview of the last successful build.') };
   }
   if (!state.mainFile)
     return { kind: 'error', label: t('No main document'), detail: t('Choose a main document in the sidebar.') };
@@ -378,20 +430,18 @@ function describeBuildStatus(state: PluginState | null): BuildStatusView {
 }
 
 function updateBuildState(state: PluginState | null): void {
+  // Until the first project state and any existing PDF arrive, we don't yet
+  // know whether the document has a build. Keep the empty message out of view.
+  pdfContainer?.setAttribute('aria-busy', String(!state || !!loadingPdfRev));
   updateSyncControls();
   const view = describeBuildStatus(state);
   const running = Boolean(state?.compile.running || state?.compile.queued);
   if (compileBtn) {
     compileBtn.classList.toggle('is-stop', running);
     const label = running ? t('Stop') : t('Compile');
-    const title = running ? t('Stop compilation') : t('Compile saved files (⌘/Ctrl+S to save)');
-    compileBtn.setAttribute('aria-label', running ? t('Stop compilation') : t('Compile'));
-    compileBtn.title =
-      running || view.kind === 'idle'
-        ? title
-        : compileBtn.disabled
-          ? view.detail
-          : `${title}\n${view.label} · ${view.detail}`;
+    const title = running ? t('Stop compilation') : t('Compile');
+    compileBtn.setAttribute('aria-label', title);
+    compileBtn.title = compileBtn.disabled && !running ? view.detail : title;
     const text = compileBtn.querySelector('.build-label');
     if (text) text.textContent = label;
   }
@@ -404,8 +454,10 @@ function updateBuildState(state: PluginState | null): void {
 
 function handleViewerStatus(status: PdfStatus): void {
   if (pageIndicator) {
-    pageIndicator.title =
-      status.pageCount > 0 ? t('Page {0} of {1}', status.page, status.pageCount) : t('Current page / total pages');
+    pageIndicator.setAttribute(
+      'aria-label',
+      status.pageCount > 0 ? t('Page {0} of {1}', status.page, status.pageCount) : t('Current page / total pages')
+    );
     pageIndicator.textContent = status.pageCount > 0 ? `${status.page} / ${status.pageCount}` : '- / -';
   }
   if (zoomLabel) zoomLabel.textContent = `${Math.round(status.zoom * 100)}%`;
@@ -413,6 +465,7 @@ function handleViewerStatus(status: PdfStatus): void {
 
 function createViewer(): void {
   if (!pdfContainer || !orcaApi) return;
+  pdfContainer.setAttribute('aria-busy', 'true');
   viewer = new PdfViewer(
     pdfContainer,
     {
@@ -422,9 +475,7 @@ function createViewer(): void {
     {
       locale: orcaApi.locale,
       assets: pdfAssets,
-      highlightDurationMs: 1500,
-      cMapUrl: null,
-      standardFontDataUrl: null
+      highlightDurationMs: 1500
     }
   );
 }
@@ -456,6 +507,9 @@ function recreateViewer(): void {
 function resetPreviewView(): void {
   ++pdfLoadSeq;
   ++syncSeq;
+  cancelReverseJump();
+  pendingPreview = null;
+  lastJumpId = 0;
   currentPath = null;
   stateReadFailed = false;
   lastState = null;
@@ -486,9 +540,9 @@ function requestPayload(input: unknown): unknown {
   return obj;
 }
 
-async function request<T>(name: string, input: unknown = {}): Promise<T> {
+async function request<T>(name: string, input: unknown = {}, signal?: AbortSignal): Promise<T> {
   if (!orcaApi?.plugin?.request) throw new Error('Orca plugin API unavailable');
-  return (await orcaApi.plugin.request(name, requestPayload(input))) as T;
+  return (await orcaApi.plugin.request(name, requestPayload(input), signal ? { signal } : undefined)) as T;
 }
 
 async function readContextWorkspaceId(): Promise<string | null> {
@@ -549,6 +603,7 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
   if (!force) {
     if (loadedPdfRev === rev || loadingPdfRev === rev || failedPdfRev === rev) return;
   }
+  cancelReverseJump();
   const seq = ++pdfLoadSeq;
   attemptedPdfRev = rev;
   loadingPdfRev = rev;
@@ -558,7 +613,8 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
   try {
     const bytes = await fetchRevisionBytes(rev, seq);
     if (seq !== pdfLoadSeq || disposed || !viewer || !bytes) return;
-    await viewer.loadBytes(bytes, true);
+    const initial = pendingPreview;
+    await viewer.loadBytes(bytes, initial?.rev === rev ? initial.viewport : true);
     if (seq !== pdfLoadSeq || disposed) return;
     const status = viewer.getState();
     if (status.error) {
@@ -566,6 +622,11 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
       pdfFailureMessage = status.error;
     } else {
       loadedPdfRev = rev;
+      // A newer navigation can arrive while PDF.js is painting the first viewport.
+      if (pendingPreview !== initial && pendingPreview?.rev === rev) {
+        viewer.restoreViewport(pendingPreview.viewport);
+      }
+      pendingPreview = null;
       failedPdfRev = null;
       pdfFailureMessage = null;
     }
@@ -616,6 +677,7 @@ async function manualRefreshPdf(): Promise<void> {
   }
   const ws = workspaceId;
   const binding = initSeq;
+  cancelReverseJump();
   pdfLoadSeq++;
   loadingPdfRev = null;
   failedPdfRev = null;
@@ -636,9 +698,28 @@ async function manualRefreshPdf(): Promise<void> {
   }
 }
 
+function capturePreview(): PreviewPosition | null {
+  if (!loadedPdfRev || loadingPdfRev) return null;
+  const viewport = viewer?.captureViewport();
+  if (!viewport) return null;
+  const split = parseFloat(appEl?.style.getPropertyValue('--split') ?? '') || 50;
+  return { rev: loadedPdfRev, viewport, split };
+}
+
 function handleGoto(target: GotoTarget | null): void {
   if (!target || !editor) return;
   if (target.file !== null && target.file !== currentPath) return;
+  if (target.jumpId !== undefined) {
+    if (target.jumpId <= lastJumpId) return;
+    lastJumpId = target.jumpId;
+  }
+  if (pdfOnly) setPdfOnly(false);
+  const preview = target.preview;
+  if (preview && (!lastState || lastState.pdf?.rev === preview.rev)) {
+    appEl?.style.setProperty('--split', `${preview.split}%`);
+    if (loadedPdfRev === preview.rev && !loadingPdfRev) viewer?.restoreViewport(preview.viewport);
+    else pendingPreview = preview;
+  }
   editor.gotoLine(target.line || 1, target.column ?? 0, true);
 }
 
@@ -650,6 +731,16 @@ function deliverEvent(type: 'goto' | 'state', payload: unknown): void {
     const event = payload as GotoEvent;
     if (!currentSelection || event.generation !== currentSelection.generation) return;
     handleGoto(event.target ?? null);
+    // A live tab consumed the notification. Acknowledge only this exact jump,
+    // so a later editorInit cannot replay it or lose a newer pending target.
+    if (event.target?.jumpId && event.target.file === currentPath) {
+      void request('texpane.consumeGoto', {
+        workspaceId,
+        generation: event.generation,
+        path: currentPath,
+        jumpId: event.target.jumpId
+      }).catch(() => undefined);
+    }
     return;
   }
   // State events also reach an unbound frame so a later project selection can rebind it.
@@ -811,9 +902,11 @@ function retryBinding(attempt: number): void {
 }
 
 async function bindDocument(attempt = 0): Promise<void> {
+  lastLocation = null;
   if (!editor || !sessionDoc || disposed) return;
   clearLocationTimer();
   cancelBindRetry();
+  cancelReverseJump();
   const seq = ++initSeq;
   bindPendingSeq = seq;
   try {
@@ -832,6 +925,8 @@ async function bindDocument(attempt = 0): Promise<void> {
     try {
       init = await request<EditorInitResult>('texpane.editorInit', {
         workspaceId: requestedWorkspace,
+        // Orca validates JSON before dispatch; an unset path must be absent on first bind.
+        ...(confirmedWorkspacePath !== undefined ? { expectedPath: confirmedWorkspacePath } : {}),
         fingerprint
       });
     } catch (err) {
@@ -901,7 +996,14 @@ async function bindDocument(attempt = 0): Promise<void> {
       return;
     }
 
-    if (init.match === 'none') {
+    const directory = init.selection?.directory;
+    const matchedPath =
+      init.match === 'unique' && init.path && directory
+        ? directory === '.'
+          ? init.path
+          : `${directory}/${init.path}`
+        : undefined;
+    if (init.match === 'none' || (confirmedWorkspacePath && confirmedWorkspacePath !== matchedPath)) {
       // Orca exposes focused workspace metadata, not the document path. Never show
       // another project's PDF or allow builds when the buffer did not match.
       workspaceId = null;
@@ -932,6 +1034,7 @@ async function bindDocument(attempt = 0): Promise<void> {
     setPdfFallback(null);
     setBindingState(init.match);
     if (init.match === 'unique' && init.path) {
+      confirmedWorkspacePath ??= matchedPath;
       currentPath = init.path;
       setBindNotice(null);
     } else if (init.match === 'ambiguous') {
@@ -950,12 +1053,12 @@ async function bindDocument(attempt = 0): Promise<void> {
     }
     updateFileLabel();
     initialized = true;
+    if (init.path && init.match === 'unique' && init.pendingGoto) handleGoto(init.pendingGoto);
     replayBufferedEvents();
     if (seq !== initSeq || disposed) return;
-
-    if (init.path && init.match === 'unique' && init.pendingGoto) {
-      handleGoto(init.pendingGoto);
-    }
+    // editorInit has already verified the revision. Overlap fetching the first
+    // PDF chunk with the pending navigation and project state checks.
+    if (!lastState && pendingPreview) void startPdfLoad(pendingPreview.rev);
     if (init.match === 'unique' && currentPath && workspaceId) scheduleEditorLocation();
     if (workspaceId && currentPath && currentSelection) {
       const generation = currentSelection.generation;
@@ -1009,9 +1112,20 @@ async function flushEditorToHost(): Promise<void> {
   await sessionDoc.flush?.();
 }
 
+function cancelReverseJump(): void {
+  if (reverseJump?.pending) reverseJump.controller.abort();
+  reverseJump = null;
+}
+
 // Ignore replies from an earlier jump, document binding or PDF revision.
 function startJump(): () => boolean {
-  const id = ++syncSeq;
+  cancelReverseJump();
+  ++syncSeq;
+  return jumpGuard();
+}
+
+function jumpGuard(): () => boolean {
+  const id = syncSeq;
   const binding = initSeq;
   const load = pdfLoadSeq;
   return () => !disposed && id === syncSeq && binding === initSeq && load === pdfLoadSeq;
@@ -1044,21 +1158,36 @@ async function runForwardSync(): Promise<void> {
 
 async function runReverseSync(point?: ReadingPosition): Promise<void> {
   if (!workspaceId || !viewer || !loadedPdfRev || loadingPdfRev || failedPdfRev) return;
-  const current = startJump();
+  let current = jumpGuard();
+  let jump: typeof reverseJump = null;
   try {
-    // A double-click supplies an exact point. The arrow uses the current view.
+    // Resolve the arrow first. Two rapid presses after scrolling to a different
+    // page are distinct jumps, even though the same button dispatched both.
     const target = point ?? (await viewer.getReadingPosition());
     if (!current()) return;
     if (!target) {
       showToast(t('Double-click text in the PDF to choose a location.'));
       return;
     }
-    const res = await request<ReverseSyncResult>('texpane.reverseSync', {
-      workspaceId,
-      sourceFile: currentPath,
-      rev: loadedPdfRev,
-      ...target
-    });
+    const key = `${target.page}:${Math.round(target.x)}:${Math.round(target.y)}`;
+    const at = performance.now();
+    if (reverseJump?.key === key && (reverseJump.pending || at - reverseJump.at < 350)) return;
+    current = startJump();
+    jump = { key, at, controller: new AbortController(), pending: true };
+    reverseJump = jump;
+    const preview = capturePreview();
+    const res = await request<ReverseSyncResult>(
+      'texpane.reverseSync',
+      {
+        workspaceId,
+        sourceFile: currentPath,
+        rev: loadedPdfRev,
+        ...(currentSelection && { generation: currentSelection.generation }),
+        ...(preview && { preview }),
+        ...target
+      },
+      jump.controller.signal
+    );
     if (!current()) return;
     const jumpTarget = res.target;
     if (jumpTarget && jumpTarget.file !== null && jumpTarget.file !== currentPath && (res.error || !res.opened)) {
@@ -1082,21 +1211,14 @@ async function runReverseSync(point?: ReadingPosition): Promise<void> {
       return;
     }
     if (jumpTarget.file === null || jumpTarget.file === currentPath) {
-      if (pdfOnly) setPdfOnly(false);
       handleGoto(jumpTarget);
-    } else {
-      showToast(
-        t(
-          'Opened {0} at line {1}. If needed, switch to TeXPane to follow the jump.',
-          jumpTarget.file,
-          jumpTarget.line
-        )
-      );
     }
     // When target.file differs, the worker opens it with editor.open and queues the goto;
     // the newly attached editor consumes it during editorInit (or on document replacement).
   } catch (err) {
     if (current()) showToast(t('Could not locate the source. {0}', errorText(err)));
+  } finally {
+    if (jump) jump.pending = false;
   }
 }
 
@@ -1250,7 +1372,7 @@ function wireUi(): void {
 function showFallbackHost(reason: string): void {
   setBindingState('unavailable');
   setBindNotice(reason, 'danger');
-  setPdfFallback(t('Use Orca Desktop or launch the standalone workspace with bin/texpane.'));
+  setPdfFallback(t('Open this document in the TeXPane editor in Orca Desktop.'));
   if (compileBtn) compileBtn.disabled = true;
   if (forwardSyncBtn) forwardSyncBtn.disabled = true;
   if (forwardSyncCompactBtn) forwardSyncCompactBtn.disabled = true;
@@ -1264,10 +1386,13 @@ async function syncTypography(): Promise<void> {
     style.setProperty('--font-mono', font.cssFontFamily);
     style.setProperty('--font-size-editor', font.fontSize + 'px');
     style.setProperty('--editor-weight', font.fontWeight);
-    style.setProperty(
-      '--editor-line-height',
-      font.lineHeight > 4 ? font.lineHeight + 'px' : String(font.lineHeight)
-    );
+    // Orca uses 0 for automatic spacing. Remove any previous override to restore the editor default.
+    const height = font.lineHeight;
+    if (Number.isFinite(height) && height > 0) {
+      style.setProperty('--editor-line-height', height > 4 ? height + 'px' : String(height));
+    } else {
+      style.removeProperty('--editor-line-height');
+    }
   } catch {
     /* Keep theme defaults on older hosts. */
   }
@@ -1290,6 +1415,7 @@ async function bootstrap(): Promise<void> {
     return;
   }
 
+  orcaApi.plugin.on('texpane.selectionRequested', sendSelectionStats);
   orcaApi.plugin.on('texpane.goto', payload => onScopedEvent('goto', payload));
   orcaApi.plugin.on('texpane.stateChanged', payload => onScopedEvent('state', payload));
   orcaApi.plugin.on('texpane.remoteChanged', payload => onRemoteChanged(payload));
@@ -1301,6 +1427,7 @@ async function bootstrap(): Promise<void> {
     readOnly: true,
     bindSave: false,
     onChange: () => {
+      if (lastLocation?.selectionId) lastLocation = null;
       if (!sessionDoc || !editor) return;
       try {
         sessionDoc.change(editor.getDoc());
@@ -1349,25 +1476,35 @@ async function bootstrap(): Promise<void> {
     )
       void refreshState();
   };
+  // Keep bitmaps through quick tab switches. Only a long-hidden document loses its rasters.
+  let releasePages: ReturnType<typeof setTimeout> | undefined;
   const resume = () => {
-    if (document.visibilityState !== 'visible' || disposed || bindPendingSeq !== null) return;
+    if (document.visibilityState !== 'visible' || disposed) return;
+    clearTimeout(releasePages);
+    viewer?.setRenderingSuspended(false);
+    if (bindPendingSeq !== null) return;
     if (!workspaceId && pinnedWorkspaceId) {
       if (isRemoteDisconnected()) void checkConnection();
       else void bindDocument();
-    } else if (remoteWorkspace) {
+    } else if (workspaceId) {
+      // A manual local session can also be reaped while hidden. Reconcile on
+      // resume without keeping that session alive on the periodic timer.
       void refreshState();
-    } else {
-      renew();
     }
+    lastLocation = null;
     scheduleEditorLocation();
   };
   const onVisibilityChange = () => {
-    if (document.visibilityState === 'visible') resume();
-    else clearLocationTimer();
+    if (document.visibilityState === 'visible') return resume();
+    clearLocationTimer();
+    clearTimeout(releasePages);
+    releasePages = setTimeout(() => {
+      if (!disposed && document.visibilityState === 'hidden') viewer?.setRenderingSuspended(true);
+    }, 30_000);
   };
   const renewal = window.setInterval(renew, 60_000);
   // Isolated editor frames may miss the sidebar's connect/disconnect event even
-  // while visible. This probe does not touch the remote host or extend its idle time.
+  // while visible. This probe does not touch the remote host.
   const connectionCheck = window.setInterval(() => void checkConnection(), 5000);
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('focus', resume);
@@ -1375,6 +1512,8 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('beforeunload', () => {
     if (disposed) return;
     disposed = true;
+    cancelReverseJump();
+    clearTimeout(releasePages);
     clearInterval(renewal);
     clearInterval(connectionCheck);
     cancelBindRetry();

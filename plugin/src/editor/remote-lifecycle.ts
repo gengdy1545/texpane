@@ -13,7 +13,7 @@ export function isRemoteChangeForWorkspace(event: RemoteChangedEvent, pinnedWork
   return pinnedWorkspaceId !== null && event.workspaceId === pinnedWorkspaceId;
 }
 
-export interface ResolvedInitIdentity {
+interface ResolvedInitIdentity {
   /** Workspace this frame belongs to; once known it is never replaced by another workspace. */
   pinnedWorkspaceId: string | null;
   remoteWorkspace: boolean;

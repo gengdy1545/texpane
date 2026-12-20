@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import {
+  ALLOWED_SOURCE_EXTENSIONS,
   ProjectWordCounter,
   resolveAllowedProjectPath,
   type ProjectConfig,
@@ -302,23 +303,31 @@ export class ProjectEntry {
     await this.handleSource(file, line, column);
   }
 
+  async revealDiagnostic(file: string, line: number, column: number | null): Promise<void> {
+    await this.handleSource(file, line, column, ALLOWED_SOURCE_EXTENSIONS);
+  }
+
   /**
    * Handles a reverse-sync source request from the preview. `line` is one-based and
    * `column` is zero-based or null; both are converted once, clamped to document bounds.
    */
-  private async handleSource(file: string, line: number, column: number | null): Promise<void> {
+  private async handleSource(
+    file: string,
+    line: number,
+    column: number | null,
+    extensions: readonly string[] = ['.tex']
+  ): Promise<void> {
     if (this.disposed) return;
     const token = ++this.sourceSequence;
 
     // Grammatical rejection is silent: never open paths that could escape the project.
-    const rel = safeRelativeSourcePath(file, ['.tex']);
+    const rel = safeRelativeSourcePath(file, extensions);
     if (!rel) return;
 
     let resolved;
     try {
       resolved = await resolveAllowedProjectPath(this.rootReal, rel, {
-        mustExist: true,
-        extensions: ['.tex']
+        extensions
       });
     } catch (error) {
       if (this.disposed || token !== this.sourceSequence) return;

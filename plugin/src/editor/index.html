@@ -18,7 +18,7 @@
           data-i18n
           id="splitter"
           class="splitter"
-          title="Drag to resize the panes"
+          aria-label="Drag to resize the panes"
           role="separator"
           aria-orientation="vertical"
         >
@@ -29,7 +29,7 @@
               class="sync-btn"
               disabled
               type="button"
-              title="Show the cursor line in the PDF"
+              title="Jump to PDF"
               aria-label="Go to PDF"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
@@ -39,7 +39,7 @@
               id="reverseSyncBtn"
               class="sync-btn"
               type="button"
-              title="Show the source for the reading position. Double-click the PDF for a specific point."
+              title="Jump to source"
               aria-label="Go to source"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6" /></svg>
@@ -55,7 +55,7 @@
                 class="icon-btn build-btn"
                 disabled
                 type="button"
-                title="Compile saved files (⌘/Ctrl+S to save)"
+                title="Compile"
                 aria-label="Compile"
               >
                 <svg class="glyph glyph-play" viewBox="0 0 24 24" aria-hidden="true">
@@ -94,7 +94,7 @@
                   class="icon-btn"
                   disabled
                   type="button"
-                  title="Show the cursor line in the PDF"
+                  title="Jump to PDF"
                   aria-label="Go to PDF"
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
@@ -104,7 +104,7 @@
                   id="reverseSyncCompactBtn"
                   class="icon-btn"
                   type="button"
-                  title="Show the source for the reading position. Double-click the PDF for a specific point."
+                  title="Jump to source"
                   aria-label="Go to source"
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6" /></svg>
@@ -113,7 +113,7 @@
             </div>
             <span class="spacer"></span>
             <div class="toolbar-group toolbar-end">
-              <span data-i18n id="pageIndicator" class="page-indicator" title="Current page / total pages"
+              <span data-i18n id="pageIndicator" class="page-indicator" aria-label="Current page / total pages"
                 >- / -</span
               >
               <button

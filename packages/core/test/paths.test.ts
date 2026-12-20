@@ -124,12 +124,9 @@ describe('resolveAllowedProjectPath', () => {
     expect(res.abs).toBe(await fs.realpath(path.join(root, 'sections/intro.tex')));
   });
 
-  it('supports reading symlinks that stay inside, but refuses writing through any symlink', async () => {
+  it('supports reading symlinks that stay inside the project', async () => {
     const read = await resolveAllowedProjectPath(root, 'link-inside.tex');
     expect(read.rel).toBe('main.tex');
-    await expect(resolveAllowedProjectPath(root, 'link-inside.tex', { forWrite: true })).rejects.toMatchObject({
-      code: 'symlink'
-    });
   });
 
   it('rejects symlinks that escape the project', async () => {
@@ -155,17 +152,6 @@ describe('resolveAllowedProjectPath', () => {
     });
     await expect(resolveAllowedProjectPath(root, 'missing.tex')).rejects.toMatchObject({ code: 'not_found' });
     await expect(resolveAllowedProjectPath(root, 'sections')).rejects.toMatchObject({ code: 'not_allowed' });
-  });
-
-  it('resolves non-existing files for creation inside existing allowed dirs only', async () => {
-    const res = await resolveAllowedProjectPath(root, 'sections/new.tex', { mustExist: false, forWrite: true });
-    expect(res.rel).toBe('sections/new.tex');
-    await expect(
-      resolveAllowedProjectPath(root, 'private/new.tex', { mustExist: false, forWrite: true })
-    ).rejects.toMatchObject({ code: 'forbidden_path' });
-    await expect(
-      resolveAllowedProjectPath(root, 'linked-dir/new.tex', { mustExist: false, forWrite: true })
-    ).rejects.toMatchObject({ code: 'outside_project' });
   });
 });
 
@@ -262,13 +248,6 @@ describe('symlinked project roots', () => {
       const res = await resolveAllowedProjectPath(projectRoot, 'sections/intro.tex');
       expect(res.rel).toBe('sections/intro.tex');
       expect(res.abs).toBe(path.join(canonicalRoot, 'sections/intro.tex'));
-
-      const created = await resolveAllowedProjectPath(projectRoot, 'sections/new.tex', {
-        mustExist: false,
-        forWrite: true
-      });
-      expect(created.rel).toBe('sections/new.tex');
-      expect(created.abs).toBe(path.join(canonicalRoot, 'sections/new.tex'));
     }
   });
 
@@ -279,15 +258,10 @@ describe('symlinked project roots', () => {
     await expect(resolveAllowedProjectPath(aliasRoot, 'escape.tex')).rejects.toMatchObject({
       code: 'outside_project'
     });
-    await expect(
-      resolveAllowedProjectPath(aliasRoot, 'link-inside.tex', { forWrite: true })
-    ).rejects.toMatchObject({
-      code: 'symlink'
-    });
     expect((await resolveAllowedProjectPath(aliasRoot, 'link-inside.tex')).rel).toBe('main.tex');
-    await expect(
-      resolveAllowedProjectPath(aliasRoot, 'linked-dir/new.tex', { mustExist: false, forWrite: true })
-    ).rejects.toMatchObject({ code: 'outside_project' });
+    await expect(resolveAllowedProjectPath(aliasRoot, 'linked-dir/evil.tex')).rejects.toMatchObject({
+      code: 'outside_project'
+    });
     await expect(resolveAllowedProjectPath(aliasRoot, 'private/secret.tex')).rejects.toMatchObject({
       code: 'forbidden_path'
     });

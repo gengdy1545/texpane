@@ -43,3 +43,9 @@ export async function pdfResources(
   }
   return resources;
 }
+
+// A classic script shares this binding with the following nonce-protected preview script.
+// Orca still embeds the same data directly in its isolated editor bundle.
+export async function pdfAssetsScript(baseRoot) {
+  return `const TEXPANE_PDF_DATA = Object.freeze(${JSON.stringify(await pdfResources(baseRoot))});\n`;
+}

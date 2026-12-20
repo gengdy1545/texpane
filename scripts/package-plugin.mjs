@@ -80,7 +80,7 @@ async function readCheckedLauncher(base) {
 }
 
 /**
- * Builds the standalone server payload from checked-in source with the same esbuild options
+ * Builds the workspace service payload from checked-in source with the same esbuild options
  * as buildServer, then returns the text defines embedded into the trusted worker bundle.
  */
 export async function buildManagedAssetDefines(options = {}) {
@@ -129,6 +129,7 @@ export async function buildPlugin(options = {}) {
 
   const managed = await buildManagedAssetDefines({ tempParent: options.tempParent });
   metafiles.push(managed.metafile);
+  const traceFocus = process.env.TEXPANE_TRACE_FOCUS === '1';
 
   // Worker: Node, bundles the shared TeXPane core (no node_modules shipped in the plugin).
   await bundle({
@@ -140,7 +141,7 @@ export async function buildPlugin(options = {}) {
     target: 'node20',
     sourcemap: false,
     logLevel: 'warning',
-    define: { ...managed.defines }
+    define: { ...managed.defines, 'process.env.TEXPANE_TRACE_FOCUS': JSON.stringify(traceFocus ? '1' : '0') }
   });
 
   // Components panel: only `orca` / `orca/*` stay external; everything else is local source.
@@ -153,6 +154,7 @@ export async function buildPlugin(options = {}) {
     target: 'es2022',
     jsx: 'automatic',
     jsxImportSource: 'orca',
+    define: { TEXPANE_TRACE_FOCUS: JSON.stringify(traceFocus) },
     external: ['orca', 'orca/*'],
     logLevel: 'warning'
   });

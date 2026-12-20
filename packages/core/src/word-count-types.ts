@@ -29,7 +29,8 @@ export interface WordReport {
   stats: WordStats;
   sections: { file: string; line: number; title: string; stats: WordStats }[];
   notices: string[];
-  texcount?: number;
+  /** Project report depends on the bibliography produced by the current build. */
+  usesBibliography?: boolean;
 }
 export function emptyStats(): WordStats {
   return {
@@ -53,7 +54,7 @@ export function addStats(target: WordStats, part: WordStats): void {
 
 /** Document-order stream. A heading starts a new section before its word counts. */
 export type CountEvent =
-  | { kind: 'include'; path: string; start: number; end: number }
+  | { kind: 'include'; path: string }
   | { kind: 'heading'; title: string; line: number }
   | { kind: 'appendix' }
   | { kind: 'bibliography' }

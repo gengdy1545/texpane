@@ -14,10 +14,6 @@ function normalizedHash(content: string): string {
   return sha256Hex(Buffer.from(content.replace(/\r\n/g, '\n'), 'utf8'));
 }
 
-function rawHash(content: string): string {
-  return sha256Hex(Buffer.from(content, 'utf8'));
-}
-
 async function setUpProject(files: Record<string, string> = {}): Promise<void> {
   root = path.join(tmp, 'project');
   stateDir = path.join(tmp, 'state');
@@ -41,6 +37,14 @@ async function setUpProject(files: Record<string, string> = {}): Promise<void> {
 
 async function openSession(): Promise<ProjectSession> {
   return ProjectSession.open({ root, stateDir, watch: false });
+}
+
+async function hostEdit(session: ProjectSession, content: string): Promise<void> {
+  const file = 'sections/a.tex';
+  await writeText(root, file, content);
+  const watcher = session as unknown as { handleFsEvent(file: string, kind: 'change'): Promise<void> };
+  await watcher.handleFsEvent(path.join(session.rootReal, file), 'change');
+  await waitFor(() => session.findTexCandidates(normalizedHash(content)).includes(file), 2000);
 }
 
 function projectReadSpy(reads: string[], realRoot: string): ReturnType<typeof vi.spyOn> {
@@ -144,13 +148,12 @@ describe('ProjectSession incremental index', () => {
       expect(session.findTexCandidates(hash)).not.toContain('notes.bib');
 
       // Saving an allowed .tex file updates the index without a full rescan.
-      await session.saveFile('sections/a.tex', shared, rawHash('\\section{Part A}\nOriginal text.\n'));
+      await hostEdit(session, shared);
       expect(session.findTexCandidates(hash)).toEqual(['copies/one.tex', 'copies/two.tex', 'sections/a.tex']);
 
       // Changing a file removes its old hash match and adds the new one.
       const updated = '\\section{Updated}\r\nBody\r\n';
-      const previousRaw = rawHash(shared);
-      await session.saveFile('sections/a.tex', updated, previousRaw);
+      await hostEdit(session, updated);
       expect(session.findTexCandidates(hash)).toEqual(['copies/one.tex', 'copies/two.tex']);
       expect(session.findTexCandidates(normalizedHash(updated))).toEqual(['sections/a.tex']);
 
@@ -183,12 +186,6 @@ describe('ProjectSession incremental index', () => {
       expect(session.getState().mainFile).toBe('alt.tex');
       expect(session.getState().outline.map(o => o.title)).toEqual(['Alt']);
 
-      // Save: only the saved file is read for conflict detection; no full scan or outline reread.
-      reads.length = 0;
-      const oldContent = '\\section{Part A}\nOriginal text.\n';
-      await session.saveFile('sections/a.tex', '\\section{Part A}\nSaved text.\n', rawHash(oldContent));
-      expect(reads).toEqual([path.join(realRoot, 'sections/a.tex')]);
-
       // Watched external edit: one read for change detection, incremental index update after.
       reads.length = 0;
       const external = '\\documentclass{article}\n\\begin{document}\n\\section{Alt}\nWatched\n\\end{document}\n';
@@ -215,40 +212,6 @@ describe('ProjectSession incremental index', () => {
     }
   });
 
-  it('treats in-flight saves as dirty and exposes no stale hash after completion', async () => {
-    const session = await openSession();
-    const realRoot = await fs.realpath(root);
-    const originalRead = fs.readFile;
-    const oldContent = '\\section{Part A}\nOriginal text.\n';
-    const newContent = '\\section{Part A}\nIn flight text.\n';
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    let intercepted = false;
-    const spy = vi.spyOn(fs, 'readFile').mockImplementation((async (p: unknown, ...rest: unknown[]) => {
-      if (!intercepted && typeof p === 'string' && p === path.join(realRoot, 'sections/a.tex')) {
-        intercepted = true;
-        await gate;
-      }
-      return (originalRead as (...args: unknown[]) => Promise<unknown>)(p, ...rest);
-    }) as typeof fs.readFile);
-    try {
-      const save = session.saveFile('sections/a.tex', newContent, rawHash(oldContent));
-      await waitFor(() => intercepted, 2000);
-      // While the save is in flight the old hash must not be reported for this path.
-      expect(session.findTexCandidates(normalizedHash(oldContent))).not.toContain('sections/a.tex');
-      release();
-      await save;
-      spy.mockRestore();
-      expect(session.findTexCandidates(normalizedHash(newContent))).toEqual(['sections/a.tex']);
-      expect(session.findTexCandidates(normalizedHash(oldContent))).not.toContain('sections/a.tex');
-    } finally {
-      spy.mockRestore();
-      await session.close();
-    }
-  });
-
   it('handles simultaneous save, config update and manual reset without stale results', async () => {
     const session = await openSession();
     const realRoot = await fs.realpath(root);
@@ -257,12 +220,12 @@ describe('ProjectSession incremental index', () => {
       const newContent = '\\section{Part A}\nConcurrent edit.\n';
       const altContent =
         '\\documentclass{article}\n\\begin{document}\n\\section{Alt}\nAlternate\n\\end{document}\n';
-      const results = await Promise.all([
-        session.saveFile('sections/a.tex', newContent, rawHash(oldContent)),
+      await Promise.all([
+        hostEdit(session, newContent),
         session.updateConfig({ main: 'alt.tex', engine: 'xelatex', trusted: true, compileMode: 'manual' }),
         session.refreshDerived()
       ]);
-      expect(results[0].content).toBe(newContent);
+      expect((await session.readFile('sections/a.tex')).content).toBe(newContent);
       const state = session.getState();
       expect(state.mainFile).toBe('alt.tex');
       expect(state.mainSource).toBe('pinned');

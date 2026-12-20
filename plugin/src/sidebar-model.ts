@@ -13,7 +13,7 @@ export interface OutlineNode {
   children?: OutlineNode[];
 }
 
-export const ROOT_DIRECTORY = '.';
+const ROOT_DIRECTORY = '.';
 
 /** Worker error codes meaning the selected project changed or is missing since the panel last read it. */
 export function isSelectionChangeError(error: unknown): boolean {

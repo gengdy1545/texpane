@@ -6,6 +6,7 @@
         "scripts/*.mjs",
         "tests/browser/*.{js,mjs}",
         "tests/plugin/*.test.ts",
+        "tests/release/*.test.ts",
         "tests/vscode/*.test.ts",
         "plugin/*.test.mjs",
         "plugin/src/panel.tsx",
@@ -25,7 +26,7 @@
       ]
     },
     "packages/*": {
-      "entry": ["src/{index,main,cli}.ts", "test/**/*.test.ts"],
+      "entry": ["src/{index,managed}.ts", "test/**/*.test.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
     }
   },
