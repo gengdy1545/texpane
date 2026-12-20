@@ -12,7 +12,9 @@ Node.js is not needed on the project host for the extension. VS Code supplies th
 
 ## Install
 
-[Verify the VSIX](getting-started.md#verify-a-download) or [build it locally](getting-started.md#build-from-source). In the Extensions view choose **… → Install from VSIX…** and select the package. For Remote SSH, connect first and install in the remote window.
+Install [TeXPane from Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=gengdy1545.texpane) or search for `@id:gengdy1545.texpane` in the **Extensions** view and select **Install**. For Remote SSH, connect first and install TeXPane in the remote window.
+
+To install offline, [download and verify the VSIX](getting-started.md#verify-a-download) or [build it locally](getting-started.md#build-from-source). In the **Extensions** view, choose **… → Install from VSIX…** and select the file.
 
 ## Workspace Trust and compilation consent
 

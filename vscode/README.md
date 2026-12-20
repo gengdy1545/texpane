@@ -28,4 +28,6 @@ To install a downloaded package, [verify the VSIX](https://github.com/gengdy1545
 
 TeXPane is disabled in Restricted Mode and virtual workspaces. Workspace Trust lets the extension activate. Compilation requires separate consent for each project because TeX can read files available to your account. Settings and builds are stored outside the project on the workspace host.
 
+Also available for [Orca](https://orca.dev/plugins/gengdy1545/texpane).
+
 [Security](https://github.com/gengdy1545/texpane/blob/master/SECURITY.md) · [Report an issue](https://github.com/gengdy1545/texpane/issues) · [MIT license](https://github.com/gengdy1545/texpane/blob/master/LICENSE)

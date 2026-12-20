@@ -33,6 +33,8 @@ The trusted worker runs as your user. TeXPane uses `workspace:read` to identify 
 
 TeXPane stores local settings and builds under `~/.texpane`. It reads pairing information through the Orca CLI and starts SSH only after you choose **Connect**. TeX can read files available to your account even with shell escape disabled.
 
+Also available for [VS Code](https://marketplace.visualstudio.com/items?itemName=gengdy1545.texpane).
+
 [Security](https://github.com/gengdy1545/texpane/blob/master/SECURITY.md) · [Report an issue](https://github.com/gengdy1545/texpane/issues) · [MIT license](https://github.com/gengdy1545/texpane/blob/master/LICENSE)
 
 Bundled licenses are in `dist/THIRD_PARTY_NOTICES.txt`.
