@@ -31,6 +31,25 @@ afterEach(async () => {
 });
 
 describe('saved-source word counts', () => {
+  it('changes word source revision only for indexed source changes', async () => {
+    await open('First words.');
+    const revision = () => session.getState().wordSourceRevision;
+    const initial = revision();
+    expect(initial).toBeDefined();
+    await session.updateConfig({ compileMode: 'manual', engine: 'xelatex' });
+    await session.refreshDerived();
+    expect(revision()).toBe(initial);
+    await writeText(root, 'part.tex', 'New section');
+    await session.refreshDerived();
+    expect(revision()).toBe(initial! + 1);
+    await writeText(root, 'part.tex', 'Changed section');
+    await session.refreshDerived();
+    expect(revision()).toBe(initial! + 2);
+    await fs.unlink(path.join(root, 'part.tex'));
+    await session.refreshDerived();
+    expect(revision()).toBe(initial! + 3);
+  });
+
   it('uses the build root before the including directory for outline and counts', async () => {
     await writeText(root, 'sections/a.tex', '\\input{item}');
     await writeText(root, 'sections/item.tex', '\\section{Nested}\nWrong chapter.');
@@ -112,32 +131,14 @@ describe('saved-source word counts', () => {
     }
   });
 
-  it('executes an optional TeXcount reference only after trust and reuses matching results', async () => {
+  it('keeps the same built-in count across compilation permissions and forced refreshes', async () => {
     await writeText(root, 'child.tex', 'world.');
-    await open('Hello \\input{child}\n%TC:incbib');
-    const bin = path.join(tmp, 'bin');
-    await fs.mkdir(bin);
-    const oldPath = process.env.PATH;
-    const marker = path.join(bin, 'calls');
-    try {
-      await fs.writeFile(path.join(bin, 'texcount'), '#!/bin/sh\ncat > input.tex\necho run >> calls\nprintf 2\n', {
-        mode: 0o755
-      });
-      process.env.PATH = bin + path.delimiter + oldPath;
-      expect((await counter.count()).texcount).toBeUndefined();
-      await expect(fs.stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
-      await session.updateConfig({ trusted: true, compileMode: 'manual' });
-      expect((await counter.count()).texcount).toBe(2);
-      expect((await counter.count()).texcount).toBe(2);
-      expect((await fs.readFile(marker, 'utf8')).trim()).toBe('run');
-      const source = await fs.readFile(path.join(bin, 'input.tex'), 'utf8');
-      expect(source).toMatch(/Hello\s+world\.\s+%\s+\\end\{document\}/);
-      expect(source).not.toContain('\\input{child}');
-      expect(source).not.toContain('TC:incbib');
-      await session.updateConfig({ trusted: false });
-      expect((await counter.count()).texcount).toBeUndefined();
-    } finally {
-      process.env.PATH = oldPath;
-    }
+    await open('Hello \\input{child}');
+    const report = await counter.count();
+    expect(report.stats.words.body.en).toBe(2);
+    expect(Object.keys(report).sort()).toEqual(['notices', 'sections', 'stats']);
+    await session.updateConfig({ trusted: true, compileMode: 'manual' });
+    expect(await counter.count()).toEqual(report);
+    expect(await counter.count(undefined, true)).toEqual(report);
   });
 });

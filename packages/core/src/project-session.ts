@@ -75,6 +75,8 @@ const AUTOMATIC_COMPILES = new Set(['external', 'save', 'config']);
 export interface ProjectSessionOptions {
   /** Project root directory (trusted only after explicit opt-in). */
   root: string;
+  /** Require a previously resolved root to remain canonical when opening an editor session. */
+  pinRoot?: boolean;
   /** TeXPane state directory; must be outside the project root. */
   stateDir: string;
   configStore?: ProjectConfigStore;
@@ -197,6 +199,9 @@ export class ProjectSession {
       if (!(await fs.stat(root)).isDirectory()) throw new Error('not a directory');
     } catch {
       throw new ProjectError('not_found', 'Project directory does not exist or cannot be accessed.');
+    }
+    if (options.pinRoot && root !== path.resolve(options.root)) {
+      throw new ProjectError('symlink', 'Project directory changed while opening.');
     }
     const stateDir = await resolveStateDir(options.stateDir, root);
     const session = new ProjectSession({ ...options, root, stateDir });
@@ -1394,6 +1399,7 @@ export class ProjectSession {
       mainSource: this.mainSource,
       files: cloneFileNodes(this.files),
       sourceFiles: [...this.sourceFiles],
+      wordSourceRevision: this.index.texRevision,
       outline: this.outline.map(o => ({ ...o })),
       compile: {
         ...this.compile,

@@ -26,20 +26,20 @@ export const TOKEN = 'managed-test-token-1234567890';
 export const PROJECT_ROOT = '/srv/paper';
 export const ALIAS = 'build-box';
 export const PAYLOAD = Buffer.from('// texpane managed test payload\n');
-export const PAYLOAD_SHA = createHash('sha256').update(PAYLOAD).digest('hex');
-export const ASSETS = {
+const PAYLOAD_SHA = createHash('sha256').update(PAYLOAD).digest('hex');
+const ASSETS = {
   launcherSource: '#!/bin/sh\n# texpane-remote\n',
   payload: PAYLOAD,
   sha256: PAYLOAD_SHA
 };
 
-export function jsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
+function jsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
   const data = Buffer.from(JSON.stringify(body));
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': String(data.length) });
   res.end(data);
 }
 
-export function minimalState(
+function minimalState(
   projectRoot: string,
   projectName = 'paper',
   build: 'running' | 'queued' | 'idle' = 'idle'
@@ -242,7 +242,7 @@ export interface CliWorld {
   onRun?: (request: OrcaCliRequest, options: OrcaCliRunOptions | undefined) => Promise<void> | void;
 }
 
-export function defaultHosts(): Record<string, unknown>[] {
+function defaultHosts(): Record<string, unknown>[] {
   return [
     { kind: 'local', id: 'local', name: 'this machine' },
     { kind: 'ssh', id: SSH_TARGET_ID, name: ALIAS, connected: true },
@@ -250,7 +250,7 @@ export function defaultHosts(): Record<string, unknown>[] {
   ];
 }
 
-export function defaultEnvironments(): Record<string, unknown>[] {
+function defaultEnvironments(): Record<string, unknown>[] {
   return [
     {
       id: ENV_ID,
@@ -274,7 +274,7 @@ export function makeWorld(overrides: Partial<CliWorld> = {}): CliWorld {
   };
 }
 
-export function envelope(result: unknown, runtimeId = 'runtime-local'): string {
+function envelope(result: unknown, runtimeId = 'runtime-local'): string {
   return JSON.stringify({ id: 'req-1', ok: true, result, _meta: { runtimeId } });
 }
 
@@ -466,7 +466,7 @@ export async function discoverConfirm(
 }
 
 /** Unique safe Orca SSH target name for a fake host id; the default host keeps ALIAS. */
-export function aliasForTarget(id: string): string {
+function aliasForTarget(id: string): string {
   return id === SSH_TARGET_ID ? ALIAS : `${ALIAS}-${id}`;
 }
 

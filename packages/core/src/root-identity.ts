@@ -2,7 +2,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-export type RootIdentityFailureCode = 'not_found' | 'symlink' | 'outside_project' | 'not_allowed';
+type RootIdentityFailureCode = 'not_found' | 'symlink' | 'outside_project' | 'not_allowed';
 
 export interface RootIdentityFailure {
   code: RootIdentityFailureCode;

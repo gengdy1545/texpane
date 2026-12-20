@@ -30,6 +30,8 @@ export interface WorkspaceHost {
 export interface ResolveWorkspaceOptions {
   /** Canonicalizes a validated local folder path. Defaults to `fs.realpath`. */
   canonicalizeLocalPath?: (localPath: string) => Promise<string>;
+  /** On sidebar reads the inventory is independent of focus. Never share it across requests. */
+  parallelInventory?: boolean;
 }
 
 export interface ResolvedLocalWorkspace {
@@ -40,7 +42,7 @@ export interface ResolvedLocalWorkspace {
   name: string;
 }
 
-export interface ResolvedRemoteWorkspace {
+interface ResolvedRemoteWorkspace {
   kind: 'remote';
   workspaceId: string;
   /** Exact host identifier reported by Orca, such as `ssh:…` or `runtime:…`. */
@@ -120,7 +122,7 @@ async function focusedWorkspaceId(host: WorkspaceHost): Promise<string> {
   return workspaceId;
 }
 
-async function readWorkspaceList(host: WorkspaceHost, workspaceId: string): Promise<WorkspaceListResponse> {
+async function readWorkspaceList(host: WorkspaceHost, workspaceId?: string): Promise<WorkspaceListResponse> {
   let list: unknown;
   for (let attempt = 1; ; attempt++) {
     try {
@@ -128,7 +130,7 @@ async function readWorkspaceList(host: WorkspaceHost, workspaceId: string): Prom
       break;
     } catch (err) {
       // Retry once only for non-rate-limited errors explicitly marked retryable.
-      // The target workspace id is already pinned, so a retry cannot change target.
+      // Only retry the inventory. Focus is sampled once by the caller.
       if (attempt >= MAX_LIST_ATTEMPTS || !mayRetryListError(err)) {
         throw new WorkspaceResolutionError(
           'workspace_unavailable',
@@ -224,15 +226,30 @@ export async function resolveWorkspace(
 ): Promise<ResolvedWorkspace> {
   const explicit = requested != null;
   let workspaceId: string;
+  let inventory: WorkspaceListResponse | undefined;
   if (requested == null) {
-    workspaceId = await focusedWorkspaceId(host);
+    if (options.parallelInventory) {
+      const [focus, rows] = await Promise.allSettled([focusedWorkspaceId(host), readWorkspaceList(host)]);
+      if (focus.status === 'rejected') throw focus.reason;
+      workspaceId = focus.value;
+      if (rows.status === 'rejected') {
+        throw new WorkspaceResolutionError(
+          'workspace_unavailable',
+          'Could not read the workspace list from Orca.',
+          workspaceId
+        );
+      }
+      inventory = rows.value;
+    } else {
+      workspaceId = await focusedWorkspaceId(host);
+    }
   } else if (isValidWorkspaceId(requested)) {
     workspaceId = requested;
   } else {
     throw new WorkspaceResolutionError('invalid_params', 'Invalid workspace identifier.');
   }
 
-  const { workspaces, truncated } = await readWorkspaceList(host, workspaceId);
+  const { workspaces, truncated } = inventory ?? (await readWorkspaceList(host, workspaceId));
   const matches = workspaces.filter(
     row => row !== null && typeof row === 'object' && (row as { id?: unknown }).id === workspaceId
   ) as Array<Record<string, unknown>>;
@@ -285,9 +302,26 @@ export async function resolveWorkspace(
   const problem = localPathProblem(rawPath);
   if (problem) throw new WorkspaceResolutionError('unsupported_host', problem, workspaceId);
   const localPath = rawPath as string;
+  return canonicalizeLocalWorkspace(
+    {
+      kind: 'local',
+      workspaceId,
+      root: localPath,
+      name: typeof rawName === 'string' ? rawName : path.basename(localPath)
+    },
+    options.canonicalizeLocalPath
+  );
+}
+
+/** Re-check a classified local row before using it as a project/session key. */
+export async function canonicalizeLocalWorkspace(
+  workspace: ResolvedLocalWorkspace,
+  canonicalize: (path: string) => Promise<string> = realpath
+): Promise<ResolvedLocalWorkspace> {
+  const { workspaceId } = workspace;
   let root: string;
   try {
-    root = await (options.canonicalizeLocalPath ?? realpath)(localPath);
+    root = await canonicalize(workspace.root);
   } catch {
     throw new WorkspaceResolutionError(
       'workspace_unavailable',
@@ -297,10 +331,5 @@ export async function resolveWorkspace(
   }
   const canonicalProblem = localPathProblem(root);
   if (canonicalProblem) throw new WorkspaceResolutionError('unsupported_host', canonicalProblem, workspaceId);
-  return {
-    kind: 'local',
-    workspaceId,
-    root,
-    name: typeof rawName === 'string' ? rawName : path.basename(localPath)
-  };
+  return { ...workspace, root };
 }

@@ -15,7 +15,7 @@ export interface DocumentFingerprint {
   tail: string;
 }
 
-export const FINGERPRINT_EDGE = 512;
+const FINGERPRINT_EDGE = 512;
 
 export function normalizeEditorText(text: string): string {
   return text.replace(/\r\n/g, '\n');
@@ -37,7 +37,7 @@ function rotr(x: number, n: number): number {
 }
 
 /** Small dependency-free SHA-256 implementation (browser + Node) for UTF-8 text. */
-export function sha256Hex(text: string): string {
+function sha256Hex(text: string): string {
   const bytes = new TextEncoder().encode(text);
   const bitLength = bytes.length * 8;
   const paddedLength = ((bytes.length + 9 + 63) >> 6) << 6;

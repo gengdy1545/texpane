@@ -124,32 +124,10 @@ function assertSingleConnect(view, label = 'Connect') {
   );
 }
 
-function assertNoLegacyControls(view) {
-  const tree = JSON.stringify(view.tree());
-  for (const query of [
-    { label: 'Launch URL' },
-    { label: 'Exact remote root' },
-    { label: 'Project path' },
-    { label: 'SSH host alias' },
-    { text: 'Connect to a self-managed server' },
-    { text: '连接自建服务' },
-    { text: 'Find remote project' },
-    { text: '查找远程项目' },
-    { text: 'Inspect selected runtime' },
-    { text: '检查所选环境' },
-    { label: 'Runtime' },
-    { label: '运行环境' },
-    { text: 'Edit' },
-    { text: '编辑' },
-    { text: 'Done' },
-    { text: '完成' }
-  ]) {
-    assert.equal(view.find(query), null);
-  }
-  assert.doesNotMatch(
-    tree,
-    /Launch URL|Exact remote root|Project path|SSH host alias|self-managed|启动 URL|自建服务|Find remote project|Inspect selected runtime|查找远程项目|检查所选环境|项目路径|SSH 主机别名|Connect to |连接到 /
-  );
+function assertManagedConnection(view) {
+  // Only Orca's paired environments can supply connection details.
+  const inputs = collectNodes(view.tree(), node => ['TextInput', 'Input', 'TextArea'].includes(node.type));
+  assert.equal(inputs.length, 0, 'Remote connection must not accept free-form host, URL or path input');
 }
 
 function assertNoWorkspaceDropdown(view) {
@@ -230,7 +208,11 @@ test('remote panel auto-discovers a listed target, shows only an environment to 
     assert.equal(requestCalls(host, 'texpane.compile').length, 0);
     assert.equal(requestCalls(host, 'texpane.updateConfig').length, 0);
     assert.ok(statusInputs.length >= 1);
-    assert.ok(statusInputs.every(input => JSON.stringify(input) === '{}'));
+    assert.ok(
+      statusInputs.every(input =>
+        Object.keys(input).every(key => key === 'includeLocalState' && input[key] === true)
+      )
+    );
 
     const tree = JSON.stringify(view.tree());
     assert.equal(view.find({ type: 'Select', label: 'Environment' }), null);
@@ -240,7 +222,7 @@ test('remote panel auto-discovers a listed target, shows only an environment to 
     assert.equal(view.find({ type: 'Input' }), null);
     assert.equal(view.find({ type: 'Spinner' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -318,7 +300,7 @@ test('remote panel sends only an explicit approval, shows connection state, and 
     assert.equal(requestCalls(host, 'texpane.updateConfig').length, 0);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
 
     await view.press({ type: 'Button', text: 'Disconnect' });
@@ -377,7 +359,7 @@ test('remote panel requires an Environment choice for an unlisted workspace, eve
     assert.equal(view.find({ type: 'Button', text: 'Connect' }), null);
     assert.equal(buttonTexts(view).includes('Connect'), false);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
 
     await view.select({ label: 'Environment' }, '0');
@@ -393,7 +375,7 @@ test('remote panel requires an Environment choice for an unlisted workspace, eve
     assertSingleConnect(view);
     assert.equal(view.find({ type: 'Input' }), null);
     assert.equal(view.find({ type: 'Button', text: 'Connect' }).disabled, false);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.deepEqual(connectInputs, []);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
 
@@ -482,7 +464,7 @@ test('remote panel resumes a prior explicit Environment choice on remount and re
     assert.deepEqual(connectInputs, []);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
     assertNoWorkspaceDropdown(second);
-    assertNoLegacyControls(second);
+    assertManagedConnection(second);
     assertNoSecrets(second, host);
     assert.deepEqual(second.errors, []);
     assert.deepEqual(second.warnings, []);
@@ -522,7 +504,7 @@ test('remote panel leaves a fresh Environment picker without preselection when s
       assert.equal(view.find({ type: 'Spinner' }), null);
       assert.equal(view.find({ type: 'Button', text: 'Connect' }), null);
       assertNoWorkspaceDropdown(view);
-      assertNoLegacyControls(view);
+      assertManagedConnection(view);
       assertNoSecrets(view, host, selectedChoiceToken ? [selectedChoiceToken] : []);
       assert.deepEqual(view.errors, []);
       assert.deepEqual(view.warnings, []);
@@ -626,7 +608,7 @@ test('switching the Environment invalidates the old candidate and suppresses lat
       { targetToken: TARGET_TOKEN, candidateToken: 'candidate-beta', approved: true }
     ]);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -672,14 +654,14 @@ test('remote panel cancels automatic discovery, ignores its late result and Retr
     assert.deepEqual(discoverInputs, [{ targetToken: TARGET_TOKEN }]);
     assert.ok(view.find({ type: 'Spinner' }));
     assert.ok(view.find({ type: 'Button', text: 'Cancel' }));
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     const cancelling = view.press({ type: 'Button', text: 'Cancel' });
     await waitFor(() => view.find({ text: 'Connection cancelled.' }));
     await flush();
     assert.equal(view.find({ type: 'Spinner' }), null);
     assert.ok(view.find({ type: 'Button', text: 'Retry' }));
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     resolveDiscovery(confirmResult());
     await cancelling;
@@ -925,7 +907,7 @@ test('remote panel reports an invalid SSH configuration as a retryable failure w
     assert.equal(view.find({ type: 'Input' }), null);
     assert.equal(view.find({ type: 'Button', text: 'Connect' }), null);
     assert.ok(view.find({ type: 'Button', text: 'Retry' }));
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     await view.press({ type: 'Button', text: 'Retry' });
     await waitFor(() => buttonTexts(view).includes('Connect'));
@@ -1015,7 +997,9 @@ test('remote panel maps managed error codes and malformed discovery results to s
       'managed_invalid_alias',
       /The SSH configuration for this environment is not valid\. Check it and try again\./
     ],
-    ['managed_node_required', /needs Node\.js 24 or newer/],
+    ['managed_node_required', /Node\.js was not found/],
+    ['managed_node_incompatible', /version is too old/],
+    ['managed_node_runtime_invalid', /Node\.js verification failed/],
     ['managed_start_failed', /Could not start the TeXPane service on the remote host\./],
     ['managed_tunnel_failed', /Could not open the SSH connection to the remote host\./],
     ['managed_timeout', /managed SSH connection timed out\. Try again\./],
@@ -1037,9 +1021,19 @@ test('remote panel maps managed error codes and malformed discovery results to s
       const tree = JSON.stringify(view.tree());
       assert.match(tree, pattern);
       if (code !== 'cancelled') assert.doesNotMatch(tree, new RegExp(code));
+      if (code.startsWith('managed_node_')) {
+        assert.doesNotMatch(tree, /PATH/);
+        await view.press({ label: 'Show troubleshooting steps' });
+        assert.match(JSON.stringify(view.tree()), /22.*PATH/);
+        assertNoSecrets(view, host);
+        await view.press({ label: 'Hide troubleshooting steps' });
+        assert.doesNotMatch(JSON.stringify(view.tree()), /PATH/);
+      } else {
+        assert.equal(view.find({ label: 'Show troubleshooting steps' }), null);
+      }
       assert.ok(view.find({ type: 'Button', text: 'Retry' }));
       assertNoWorkspaceDropdown(view);
-      assertNoLegacyControls(view);
+      assertManagedConnection(view);
       assertNoSecrets(view, host);
     } finally {
       await view.unmount();
@@ -1102,7 +1096,7 @@ test('remote panel maps managed error codes and malformed discovery results to s
       { targetToken: TARGET_TOKEN }
     ]);
     assertSingleConnect(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -1140,11 +1134,11 @@ test('remote panel maps thrown discovery and connection failures to safe message
     await waitFor(() => view.find({ text: 'No matching remote environment was found for this workspace.' }));
     let tree = JSON.stringify(view.tree());
     assert.doesNotMatch(tree, /managed_no_match/);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     discoverError = Object.assign(new Error('secret /srv/raw'), { code: 'managed_node_required' });
     await view.press({ type: 'Button', text: 'Retry' });
-    await waitFor(() => view.find({ text: /needs Node\.js 24 or newer/ }));
+    await waitFor(() => view.find({ text: /Node\.js was not found/ }));
     tree = JSON.stringify(view.tree());
     assert.doesNotMatch(tree, /secret/);
     assert.doesNotMatch(tree, /\/srv\/raw/);
@@ -1166,7 +1160,7 @@ test('remote panel maps thrown discovery and connection failures to safe message
     assertSingleConnect(view);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host, ['secret-token']);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -1249,8 +1243,8 @@ test('a real workspace switch cancels a scheduled retry for the old remote proje
 
 test('a connected panel offers a private localized project reload without reconnecting', async () => {
   for (const [locale, reload, main, message] of [
-    ['en', 'Reload project', 'Main file', 'Connected, but the project couldn’t be loaded.'],
-    ['zh-CN', '重新读取', '主文件', '已连接，暂时无法读取项目。']
+    ['en', 'Reload project', 'Main file', 'Could not load project.'],
+    ['zh-CN', '重新读取', '主文件', '项目读取失败']
   ]) {
     let readable = false;
     const host = mockHost({
@@ -1322,15 +1316,15 @@ test('remote panel keeps Disconnect while reconnecting and clears stale state on
       environment: ENVIRONMENT_LABEL
     });
     await view.post('texpane.remoteChanged', { workspaceId: WORKSPACE_ID, connected: false });
-    await waitFor(() => view.find({ text: 'Connection interrupted. Reconnecting…' }));
+    await waitFor(() => view.find({ type: 'Spinner', label: 'Reconnecting…' }));
     await flush();
     tree = JSON.stringify(view.tree());
     assert.match(tree, /Build runtime · build-box/);
-    assert.match(tree, /Connection interrupted\. Reconnecting…/);
+    assert.match(tree, /Reconnecting…/);
     assert.equal(view.find({ type: 'Select', label: 'Main file' }), null);
     assert.ok(view.find({ text: 'Disconnect' }));
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     await view.press({ type: 'Button', text: 'Disconnect' });
     await waitFor(() => buttonTexts(view).includes('Connect'));
@@ -1344,7 +1338,7 @@ test('remote panel keeps Disconnect while reconnecting and clears stale state on
     assert.match(tree, /Build runtime · build-box/);
     assertSingleConnect(view);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -1378,7 +1372,7 @@ test('remote panel leaves reconnecting after a fatal failure, shows a retryable 
     connected = false;
     status = remoteStatus('retry', { code: 'unreachable', canConnect: false, canDisconnect: true });
     await view.post('texpane.remoteChanged', { workspaceId: WORKSPACE_ID, connected: false });
-    await waitFor(() => view.find({ text: 'Connection interrupted. Reconnecting…' }));
+    await waitFor(() => view.find({ type: 'Spinner', label: 'Reconnecting…' }));
     assert.ok(view.find({ text: 'Disconnect' }));
 
     status = remoteStatus('retry', {
@@ -1387,26 +1381,26 @@ test('remote panel leaves reconnecting after a fatal failure, shows a retryable 
       canDisconnect: false
     });
     await view.post('texpane.remoteChanged', { workspaceId: WORKSPACE_ID, connected: false });
-    await waitFor(() => view.find({ text: /needs Node\.js 24 or newer/ }));
+    await waitFor(() => view.find({ text: /Node\.js was not found/ }));
     await flush();
     let tree = JSON.stringify(view.tree());
-    assert.doesNotMatch(tree, /Connection interrupted\. Reconnecting…/);
+    assert.doesNotMatch(tree, /Reconnecting…/);
     assert.doesNotMatch(tree, /Build runtime · build-box/);
     assert.ok(view.find({ type: 'Button', text: 'Retry' }));
     assert.equal(view.find({ text: 'Disconnect' }), null);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     status = idleStatus();
     await view.press({ type: 'Button', text: 'Retry' });
     await waitFor(() => buttonTexts(view).includes('Connect'));
     await flush();
     tree = JSON.stringify(view.tree());
-    assert.doesNotMatch(tree, /needs Node\.js/);
+    assert.doesNotMatch(tree, /Node\.js was not found/);
     assert.equal(view.find({ text: 'Disconnect' }), null);
     assert.deepEqual(discoverInputs, [{ targetToken: TARGET_TOKEN }]);
     assert.match(tree, /Build runtime · build-box/);
     assertSingleConnect(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
@@ -1447,7 +1441,10 @@ test('remote panel recovers from a worker restart reported as action_failed and 
     getStateError = hostError('action_failed', 'The plugin action failed.');
     statusError = hostError('action_failed', 'The plugin action failed.');
     const callsBeforeFailure = statusCalls;
-    await view.post('texpane.stateChanged', { workspaceId: WORKSPACE_ID, state: remoteState() });
+    // A new selection requires an authoritative read, even with the same main file.
+    const changed = remoteState();
+    changed.selection.generation++;
+    await view.post('texpane.stateChanged', { workspaceId: WORKSPACE_ID, state: changed });
     await waitFor(() => statusCalls > callsBeforeFailure);
     await view.settled();
     await waitFor(() => view.find({ type: 'Select', label: 'Main file' }) === null);
@@ -1455,7 +1452,7 @@ test('remote panel recovers from a worker restart reported as action_failed and 
     let tree = JSON.stringify(view.tree());
     assert.match(tree, /Could not load project/);
     assert.ok(view.find({ type: 'Button', text: 'Retry' }));
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     statusError = null;
     getStateError = null;
@@ -1466,7 +1463,7 @@ test('remote panel recovers from a worker restart reported as action_failed and 
     assert.doesNotMatch(tree, /Could not load project/);
     assert.match(tree, /Build runtime · build-box/);
     assertSingleConnect(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -1507,9 +1504,11 @@ test('remote panel ignores a stale state response after the connection is invali
     await flush();
 
     deferCount = 1;
+    const changed = remoteState();
+    changed.selection.generation++;
     const statePosting = view.post('texpane.stateChanged', {
       workspaceId: WORKSPACE_ID,
-      state: remoteState()
+      state: changed
     });
     await waitFor(() => typeof resolvePending === 'function', 1500);
 
@@ -1527,16 +1526,102 @@ test('remote panel ignores a stale state response after the connection is invali
     await changing;
     await flush();
     await view.settled();
-    await waitFor(() => view.find({ text: 'Connection interrupted. Reconnecting…' }));
+    await waitFor(() => view.find({ type: 'Spinner', label: 'Reconnecting…' }));
     const tree = JSON.stringify(view.tree());
     assert.equal(view.find({ type: 'Select', label: 'Main file' }), null);
     assert.match(tree, /Build runtime · build-box/);
-    assert.match(tree, /Connection interrupted\. Reconnecting…/);
+    assert.match(tree, /Reconnecting…/);
     assert.deepEqual(view.errors, []);
   } finally {
     await view.unmount();
   }
 });
+
+for (const scenario of ['first event', 'hidden', 'late failure', 'stale status', 'late focus']) {
+  test(`switching to local drops a failed remote connection (${scenario})`, async () => {
+    let focus = WORKSPACE_ID;
+    let failConnect;
+    let finishFocus;
+    let returnOldStatus = scenario === 'stale status';
+    const failure = remoteStatus('retry', { code: 'managed_node_required' });
+    const localState = remoteState({
+      workspaceId: 'local',
+      mainFile: 'local.tex',
+      mainFiles: [{ file: 'local.tex' }]
+    });
+    const host = mockHost({
+      results: {
+        'workspace.readContext': () => {
+          const current = { workspaceId: focus, branch: 'main', displayName: 'Paper', terminals: [] };
+          if (scenario !== 'late focus') return current;
+          return new Promise(resolve => {
+            finishFocus = () => resolve(current);
+          });
+        }
+      },
+      requests: {
+        'texpane.remoteStatus': () => {
+          if (focus === WORKSPACE_ID) return { ...idleStatus(), focusedWorkspaceId: focus };
+          if (returnOldStatus) {
+            returnOldStatus = false;
+            return { ...failure, focusedWorkspaceId: WORKSPACE_ID };
+          }
+          return { target: 'local', phase: 'idle', focusedWorkspaceId: focus, localState };
+        },
+        'texpane.managedDiscover': () => confirmResult(),
+        'texpane.managedConnect': () =>
+          scenario === 'late failure'
+            ? new Promise(resolve => {
+                failConnect = () => resolve(failure);
+              })
+            : failure
+      }
+    });
+    const view = await mount(panel, { host });
+    try {
+      await waitFor(() => buttonTexts(view).includes('Connect'));
+      // No initial workspace.changed delivery. The remote attempt never gets project state.
+      const pressing = view.press({ type: 'Button', text: 'Connect' });
+      if (scenario === 'late failure') {
+        await waitFor(() => !!failConnect);
+      } else {
+        await pressing;
+        assert.match(JSON.stringify(view.tree()), /Node\.js/);
+      }
+      if (scenario === 'hidden' || scenario === 'late focus') {
+        await view.setVisible(false);
+        await flush();
+      }
+      let reveal;
+      if (scenario === 'late focus') {
+        reveal = view.setVisible(true);
+        await waitFor(() => !!finishFocus);
+      }
+      focus = 'local';
+      const switching =
+        scenario === 'hidden'
+          ? view.setVisible(true)
+          : view.emit('workspace.changed', { context: { workspaceId: focus } });
+      await flush();
+      failConnect?.();
+      finishFocus?.();
+      await Promise.all([pressing, switching, reveal]);
+      await waitFor(
+        () => requestCalls(host, 'texpane.remoteStatus').length >= (scenario === 'stale status' ? 3 : 2)
+      );
+      await view.settled();
+      await waitFor(() => view.find({ label: 'Main file' }));
+      assert.equal(view.valueOf({ label: 'Main file' }), 'local.tex');
+      assert.equal(requestCalls(host, 'texpane.remoteStatus').length, scenario === 'stale status' ? 3 : 2);
+      assert.doesNotMatch(JSON.stringify(view.tree()), /Node\.js|Build runtime|Retry/);
+      assert.equal(requestCalls(host, 'texpane.managedConnect').length, 1);
+      assert.equal(requestCalls(host, 'texpane.managedDiscover').length, 1);
+      assert.deepEqual(view.errors, []);
+    } finally {
+      await view.unmount();
+    }
+  });
+}
 
 test('remote panel retains state across same-workspace events and hide/reveal, then invalidates on a real change', async () => {
   let status = idleStatus();
@@ -1617,7 +1702,7 @@ test('remote panel retains state across same-workspace events and hide/reveal, t
     assert.deepEqual(discoverInputs, [{ targetToken: TARGET_TOKEN }, { targetToken: ALT_TARGET_TOKEN }]);
     assertSingleConnect(view);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
@@ -1781,12 +1866,47 @@ test('remote panel recovers from a transient no_workspace on a newly opened remo
     assert.equal(view.valueOf({ label: 'Environment' }), '');
     assert.equal(view.find({ type: 'Button', text: 'Connect' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
     await view.unmount();
+  }
+});
+
+test('remote panel distinguishes missing, outdated and unverified Node.js in Chinese', async () => {
+  for (const [code, text] of [
+    ['managed_node_required', /未找到 Node\.js/],
+    ['managed_node_incompatible', /版本过低/],
+    ['managed_node_runtime_invalid', /校验失败/]
+  ]) {
+    const host = mockHost({
+      requests: {
+        'texpane.remoteStatus': () => idleStatus(),
+        'texpane.managedDiscover': () => confirmResult(),
+        'texpane.managedConnect': () => remoteStatus('retry', { code })
+      }
+    });
+    const view = await mount(panel, { host, locale: 'zh-CN' });
+    try {
+      await waitFor(() => view.find({ type: 'Button', text: '连接' }));
+      await view.press({ type: 'Button', text: '连接' });
+      await waitFor(() => view.find({ text }));
+      assert.doesNotMatch(JSON.stringify(view.tree()), /PATH/);
+      await view.press({ label: '查看解决方法' });
+      assert.match(JSON.stringify(view.tree()), /22.*PATH/);
+      if (code === 'managed_node_runtime_invalid') assert.match(JSON.stringify(view.tree()), /权限/);
+      assertNoSecrets(view, host);
+      await view.press({ label: '收起解决方法' });
+      assert.doesNotMatch(JSON.stringify(view.tree()), /PATH/);
+      await view.press({ label: '查看解决方法' });
+      await view.press({ type: 'Button', text: '连接' });
+      assert.doesNotMatch(JSON.stringify(view.tree()), /PATH/);
+      assert.ok(view.find({ label: '查看解决方法' }));
+    } finally {
+      await view.unmount();
+    }
   }
 });
 
@@ -1831,7 +1951,7 @@ test('remote panel uses Chinese labels for Environment selection, connection, st
     assert.equal(view.valueOf({ label: '环境' }), '');
     assert.equal(view.find({ type: 'Button', text: '连接' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assertNoSecrets(view, host);
 
     await view.select({ label: '环境' }, '0');
@@ -1869,9 +1989,9 @@ test('remote panel uses Chinese labels for Environment selection, connection, st
       environment: '构建环境 · build-box'
     });
     await view.post('texpane.remoteChanged', { workspaceId: WORKSPACE_ID, connected: false });
-    await waitFor(() => view.find({ text: '连接中断，正在重新连接…' }));
+    await waitFor(() => view.find({ type: 'Spinner', label: '重连中…' }));
     tree = JSON.stringify(view.tree());
-    assert.match(tree, /连接中断，正在重新连接…/);
+    assert.match(tree, /重连中…/);
     assert.match(tree, /构建环境 · build-box/);
     assert.ok(view.find({ text: '断开连接' }));
 
@@ -1889,7 +2009,7 @@ test('remote panel uses Chinese labels for Environment selection, connection, st
     assert.doesNotMatch(tree, /连接中断/);
     assert.equal(view.find({ text: '断开连接' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
   } finally {
@@ -2044,7 +2164,7 @@ test('mounted worker and bundled panel auto-confirm a listed remote workspace wi
     assertSingleConnect(view);
     assert.doesNotMatch(tree, /Could not load the project/);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.equal(requestCalls(host, 'texpane.managedConnect').length, 0);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
     assert.equal(worktreeSelectors(await cli.calls()).includes('local'), true);
@@ -2093,7 +2213,7 @@ test('mounted worker and bundled panel require selecting the only unlisted Envir
     assert.equal(view.find({ text: 'Inspect selected runtime' }), null);
     assert.equal(view.find({ label: 'Runtime' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     const beforeSelect = worktreeSelectors(await cli.calls());
     assert.equal(beforeSelect.includes('env-build'), false);
     assert.doesNotMatch(JSON.stringify(view.tree()), /ws-unlisted|env-build/);
@@ -2109,7 +2229,7 @@ test('mounted worker and bundled panel require selecting the only unlisted Envir
     assertSingleConnect(view);
     assert.equal(view.find({ type: 'Select', label: 'Main file' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.doesNotMatch(tree, /ws-unlisted|env-build/);
     assertNoSecrets(view, host, ['ws-unlisted', 'env-build']);
     assert.equal(requestCalls(host, 'texpane.managedConnect').length, 0);
@@ -2155,7 +2275,7 @@ test('mounted worker and bundled panel use Chinese labels for the unlisted Envir
     assert.equal(view.find({ text: '查找远程项目' }), null);
     assert.equal(view.find({ text: '检查所选环境' }), null);
     assertNoWorkspaceDropdown(view);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     await view.select({ label: '环境' }, '0');
     await waitFor(() => buttonTexts(view).includes('连接'), 5000);
@@ -2228,7 +2348,7 @@ test('mounted worker resumes a verified unlisted Environment choice when the pan
     assert.equal(requestCalls(host, 'texpane.managedConnect').length, 0);
     assert.equal(requestCalls(host, 'texpane.remoteConnect').length, 0);
     assertNoWorkspaceDropdown(second);
-    assertNoLegacyControls(second);
+    assertManagedConnection(second);
     assertNoSecrets(second, host, ['ws-unlisted', 'env-build']);
     assert.deepEqual(second.errors, []);
     assert.deepEqual(second.warnings, []);
@@ -2315,7 +2435,7 @@ test('mounted local workspace selects projects, isolates trust, and shows the cu
     assert.equal(view.valueOf({ label: 'Main file' }), 'main.tex');
     assert.equal(view.valueOf({ label: 'Enable compilation' }), false);
     assert.match(tree, /Scan again/);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
 
     await view.toggle({ label: 'Enable compilation' });
     await waitFor(() => view.valueOf({ label: 'Enable compilation' }) === true);
@@ -2397,7 +2517,7 @@ test('mounted local workspace keeps rescan available while no project exists and
     assert.equal(view.find({ type: 'Select', label: 'Project' }), null);
     assert.equal(view.valueOf({ label: 'Main file' }), 'main.tex');
     assert.match(tree, /fresh/);
-    assertNoLegacyControls(view);
+    assertManagedConnection(view);
     assert.deepEqual(view.errors, []);
     assert.deepEqual(view.warnings, []);
     assert.deepEqual(mountedWorker.refusals, []);

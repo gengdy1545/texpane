@@ -60,7 +60,7 @@ describe('native panel messages', () => {
     visit(ENGLISH_MESSAGES, CHINESE_MESSAGES, 'messages');
     expect(CHINESE_MESSAGES.managedConnect).toBe('连接');
     expect(ENGLISH_MESSAGES.managedConnect).toBe('Connect');
-    expect(CHINESE_MESSAGES.connectedProjectFailed).toBe('已连接，暂时无法读取项目。');
+    expect(CHINESE_MESSAGES.connectedProjectFailed).toBe('项目读取失败');
     expect(CHINESE_MESSAGES.reloadProject).toBe('重新读取');
     expect(ENGLISH_MESSAGES.reloadProject).toBe('Reload project');
     expect(CHINESE_MESSAGES.mainUse).toBe('使用此文件');
@@ -82,6 +82,13 @@ describe('native panel messages', () => {
       expect(ENGLISH_MESSAGES, key).not.toHaveProperty(key);
       expect(CHINESE_MESSAGES, key).not.toHaveProperty(key);
     }
+  });
+
+  it('translates count details without changing environment names or unknown notices', () => {
+    expect(CHINESE_MESSAGES.countNotice('Unclosed inline math.')).toBe('行内公式未闭合。');
+    expect(CHINESE_MESSAGES.countNotice('align* environment is not closed.')).toBe('align* 环境未闭合。');
+    expect(CHINESE_MESSAGES.countNotice('New notice')).toBe('New notice');
+    expect(ENGLISH_MESSAGES.countNotice('Unclosed inline math.')).toBe('Unclosed inline math.');
   });
 
   it('selects the dictionary from the locale', () => {

@@ -39,7 +39,7 @@ export interface WorkspaceBackend {
   readPdfChunk(rev: string, offset: number, length: number): Promise<PdfChunkResult>;
   resolveTargetFile(raw: unknown): Promise<string | null>;
   /** Workspace-relative path for Orca editor.open; session coordinates stay project-relative. */
-  workspacePath(file: string, generation?: number): Promise<string>;
+  workspacePath(file: string, generation?: number, rev?: string): Promise<string>;
   ensureCurrent(): void;
 }
 

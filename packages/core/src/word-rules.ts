@@ -238,7 +238,6 @@ export const SKIP_ARGS: Record<string, [number, number]> = {
 };
 
 export const FIGURE_ENVS = new Set(['figure', 'figure*', 'wrapfigure', 'wrapfigure*', 'SCfigure']);
-export const TABLE_FLOAT_ENVS = new Set(['table', 'table*', 'longtable', 'longtable*']);
 export const TABLE_LIKE_ENVS = new Set([
   'table',
   'table*',
@@ -406,7 +405,7 @@ export const TOKEN_ONLY_DEFINITIONS = new Set([
   'providerobustcmd'
 ]);
 
-export const CITATION_NAMES = new Set([
+const CITATION_NAMES = new Set([
   'nocite',
   'parencite',
   'Parencite',

@@ -10,7 +10,6 @@ import {
 import activate, { deactivate } from '../../plugin/src/worker.js';
 import { RemoteProjectClient } from '../../plugin/src/remote-project-client.js';
 import { computeFingerprint } from '../../plugin/src/fingerprint.js';
-import { WORKSPACE_IDLE_MS } from '../../plugin/src/remote-connection.js';
 import { makeTempDir, removeDir, waitFor, writeText } from '../helpers/fs.js';
 
 const ORCA_CLI = process.platform === 'linux' ? 'orca-ide' : 'orca';
@@ -286,7 +285,7 @@ describe('remote worker routing integration', () => {
     }
   });
 
-  it('retires local watchers only after a full idle interval away or an explicit removal', async () => {
+  it('retains local watchers across days away and closes them on explicit removal', async () => {
     const focus = workspaceEvents.get('workspace.changed')!;
     const local = { workspaceId: 'ws-local' };
     const other = { workspaceId: 'ws-remote' };
@@ -296,20 +295,20 @@ describe('remote worker routing integration', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       focus({ context: null });
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       focus({ context: other });
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS - 1);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       focus({ context: local });
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(await read()).toBe(generation);
       focus({ context: other });
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
     } finally {
       vi.useRealTimers();
     }
     focus({ context: local });
     const reopened = await read();
-    expect(reopened).toBeGreaterThan(generation);
+    expect(reopened).toBe(generation);
     workspaceEvents.get('workspace.removed')!(local);
     expect(await read()).toBeGreaterThan(reopened);
   });
@@ -320,6 +319,22 @@ describe('remote worker routing integration', () => {
     focus({ context: { workspaceId: 'ws-remote' } });
     expect((await connect()).phase).toBe('connected');
     const initial = await call('texpane.getState');
+    await waitFor(() =>
+      posts.some(p => p.event === 'texpane.stateChanged' && p.payload.workspaceId === 'ws-remote')
+    );
+    const fetch = vi.spyOn(RemoteProjectClient.prototype, 'getState');
+    try {
+      expect(await call('texpane.remoteStatus', { includeLocalState: true })).toMatchObject({
+        focusedWorkspaceId: 'ws-remote',
+        target: 'remote',
+        phase: 'connected',
+        remoteState: initial
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(await call('texpane.remoteStatus')).not.toHaveProperty('remoteState');
     for (let i = 0; i < 10; i++) {
       focus({ context: null });
       focus({ context: { workspaceId: 'ws-local' } });
@@ -497,19 +512,23 @@ describe('remote worker routing integration', () => {
 
     const selection = emptyStats();
     selection.words.body.en = 3;
-    await call('texpane.editorLocation', {
+    const location = {
       workspaceId: 'ws-remote',
       generation,
       file: 'sections/a.tex',
       line: 2,
-      selection
-    });
+      selectionId: '123-55'
+    };
+    await call('texpane.editorLocation', location);
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const selected = await call('texpane.wordCount', {
+    const pending = call('texpane.wordCount', {
       workspaceId: 'ws-remote',
       scope: 'selection',
       generation
     });
+    await waitFor(() => posts.some(p => p.event === 'texpane.selectionRequested'), 1000);
+    await call('texpane.editorLocation', { ...location, selection });
+    const selected = await pending;
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(selected.stats.words.body.en).toBe(3);
     fetchSpy.mockRestore();

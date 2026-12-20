@@ -4,7 +4,7 @@
 //   - orca.document.session({decode, encode, merge}) with value/readOnly/change/onReplace/dispose
 //   - orca.plugin.request(name, input, {signal, timeoutMs}) / orca.plugin.on(event, handler)
 //   - orca.on('theme' | 'editor.flush' | 'editor.document', handler)
-//   - orca.host.call('workspace.readContext')
+//   - orca.host.call('workspace.readContext' | 'editor.readTypography')
 // Document edits, pending-edit flush on save, outside writes and three-way merge handling are
 // performed host-side by orca_host.mjs; this file is the frame half of the bridge.
 //
@@ -467,10 +467,22 @@
 
   // ------------------------------------------------------------------ host calls / misc
 
-  var FRAME_HOST_METHODS = new Set(['workspace.readContext']);
+  var FRAME_HOST_METHODS = new Set(['workspace.readContext', 'editor.readTypography']);
 
   async function hostCall(method, params, options) {
     if (typeof method !== 'string' || !method) throw wireError('invalid_params', 'host method is required');
+    if (method === 'editor.readTypography') {
+      return {
+        fontFamily: 'monospace',
+        cssFontFamily: 'monospace',
+        fontSize: 14,
+        fontWeight: 'normal',
+        lineHeight: 0,
+        fontLigatures: false,
+        wordWrap: 'on',
+        minimap: false
+      };
+    }
     var callOpts = { timeoutMs: 30000 };
     if (options && options.signal) callOpts.signal = options.signal;
     var response = await postJson(
@@ -481,11 +493,19 @@
     return response.output;
   }
 
+  // Desktop validates input before transport. JSON.stringify alone silently drops undefined fields.
+  function isJsonValue(value) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+    if (typeof value === 'number') return Number.isFinite(value);
+    return typeof value === 'object' && Object.values(value).every(isJsonValue);
+  }
+
   var pluginApi = {
     request: async function (name, input, options) {
       if (typeof name !== 'string' || name.length < 1 || name.length > 128) {
         throw wireError('invalid_params', 'invalid request name');
       }
+      if (input !== undefined && !isJsonValue(input)) throw wireError('invalid_params', 'input: Invalid input');
       var reqOpts = options && typeof options === 'object' ? options : {};
       var timeoutMs = reqOpts.timeoutMs === undefined ? 30000 : reqOpts.timeoutMs;
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) {

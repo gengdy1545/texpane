@@ -13,7 +13,7 @@ export function encodeDocument(text: string): TextContent {
   return { kind: 'text', text };
 }
 
-export interface LineChange {
+interface LineChange {
   start: number;
   end: number;
   lines: string[];
@@ -84,7 +84,7 @@ function myersOps(a: string[], b: string[]): DiffOp[] {
   return rev.reverse();
 }
 
-export function diffLines(base: string[], other: string[]): LineChange[] {
+function diffLines(base: string[], other: string[]): LineChange[] {
   const ops = myersOps(base, other);
   const changes: LineChange[] = [];
   let basePos = 0;

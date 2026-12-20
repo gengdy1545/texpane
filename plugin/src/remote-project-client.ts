@@ -355,7 +355,11 @@ function isWordReport(value: unknown): value is WordReport {
   if (!isWordStats(value.stats) || !Array.isArray(value.sections) || !Array.isArray(value.notices)) {
     return false;
   }
-  if (value.sections.length > 180) return false;
+  if (
+    value.sections.length > 180 ||
+    (value.usesBibliography !== undefined && typeof value.usesBibliography !== 'boolean')
+  )
+    return false;
   if (!value.notices.every(notice => typeof notice === 'string' && notice.length <= 2048)) return false;
   if (
     !value.sections.every(
@@ -369,7 +373,7 @@ function isWordReport(value: unknown): value is WordReport {
   ) {
     return false;
   }
-  return value.texcount === undefined || isFiniteNonNegative(value.texcount);
+  return true;
 }
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -579,6 +583,8 @@ function isProjectState(value: unknown): value is ProjectState {
     (value.pdf === null || isPdfInfo(value.pdf)) &&
     typeof value.updatedAt === 'number' &&
     Number.isFinite(value.updatedAt) &&
+    (value.wordSourceRevision === undefined ||
+      (Number.isSafeInteger(value.wordSourceRevision) && Number(value.wordSourceRevision) >= 0)) &&
     typeof value.watchEnabled === 'boolean' &&
     typeof value.serverVersion === 'string' &&
     (value.selection === undefined || isProjectSelection(value.selection))

@@ -936,21 +936,28 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
     expect(spawnCount).toBe(1);
   });
 
-  it('reports launcher exit status 4 as node_required without leaking diagnostics', async () => {
-    const { spawn, calls } = createSpawner(call => {
-      if (isPreflightCall(call)) {
-        respondPreflight(call);
-        return;
-      }
-      call.child.stderr.write(`texpane-remote: error: node_missing: ${TOKEN} ${PROJECT_ROOT}\n`);
-      call.child.exit(4, null);
-    });
-    const error = await expectManagedError(startManagedSsh(makeSpec(), { spawn }), 'node_required');
-    expect(error.message).toBe('The remote host requires Node.js 24 or newer to run TeXPane.');
-    expect(error.message).not.toContain('node_missing');
-    expect(calls).toHaveLength(2);
-    expect(isLauncherCall(calls[1]!)).toBe(true);
-  });
+  it.each([
+    [4, 'node_required', 'The remote host requires Node.js 22 or newer to run TeXPane.'],
+    [8, 'node_incompatible', 'The remote Node.js version is incompatible. Upgrade to Node.js 22 or newer.'],
+    [9, 'node_runtime_invalid', 'Remote Node.js runtime verification failed.']
+  ] as const)(
+    'reports launcher exit status %i as %s without leaking diagnostics',
+    async (exitCode, code, message) => {
+      const { spawn, calls } = createSpawner(call => {
+        if (isPreflightCall(call)) {
+          respondPreflight(call);
+          return;
+        }
+        call.child.stderr.write(`texpane-remote: error: node_missing: ${TOKEN} ${PROJECT_ROOT}\n`);
+        call.child.exit(exitCode, null);
+      });
+      const error = await expectManagedError(startManagedSsh(makeSpec(), { spawn }), code);
+      expect(error.message).toBe(message);
+      expect(error.message).not.toContain('node_missing');
+      expect(calls).toHaveLength(2);
+      expect(isLauncherCall(calls[1]!)).toBe(true);
+    }
+  );
 
   it('handles launcher stdin errors and early launcher closure cleanly', async () => {
     const { spawn, calls } = createSpawner(call => {

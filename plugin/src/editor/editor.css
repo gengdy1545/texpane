@@ -318,6 +318,22 @@ body {
   overflow: hidden;
 }
 
+.editor-host .cm-scroller,
+.pdf-container {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 34%, transparent) transparent;
+}
+
+.editor-host .cm-scroller:hover,
+.pdf-container:hover {
+  scrollbar-color: color-mix(in srgb, var(--muted) 48%, transparent) transparent;
+}
+
+.editor-host .cm-scroller:active,
+.pdf-container:active {
+  scrollbar-color: color-mix(in srgb, var(--muted) 62%, transparent) transparent;
+}
+
 .editor-host .cm-editor {
   height: 100%;
 }
@@ -353,13 +369,12 @@ body.resizing {
   cursor: col-resize;
 }
 
-/* Two stacked arrow buttons centered over the divider */
-
+/* Keep the full source scrollbar available for dragging, including at mid-height. */
 .sync-controls {
   position: absolute;
-  left: 50%;
+  left: 0;
   top: 50%;
-  transform: translate(-50%, -50%);
+  transform: translateY(-50%);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -371,7 +386,7 @@ body.resizing {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
+  width: 22px;
   height: 26px;
   padding: 0;
   border: 1px solid var(--border);
@@ -440,6 +455,10 @@ body.resizing {
   gap: 12px;
   padding: 12px 16px 24px;
   scroll-behavior: auto;
+}
+
+.pdf-container[aria-busy='true'] .pdf-placeholder {
+  visibility: hidden;
 }
 
 .pdf-placeholder {

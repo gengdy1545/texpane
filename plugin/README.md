@@ -1,37 +1,36 @@
-# TeXPane
+# TeXPane for Orca
 
-Edit LaTeX and preview the compiled PDF side by side in Orca. Compile locally or connect a remote project workspace.
+Edit LaTeX and read the compiled PDF in one tab. The TeXPane sidebar follows your workspace and keeps project settings, the document outline, diagnostics and English and Chinese counts together.
 
-![TeXPane showing the showcase example source beside its compiled PDF](screenshots/editor-light.png)
+![LaTeX and its compiled PDF side by side in Orca](screenshots/editor-light.png)
 
 ## Install
 
-TeXPane 0.2.0 needs Orca Desktop 1.4.313 or later. Local compilation also needs a TeX distribution with `latexmk`, `synctex` and at least one of `pdflatex`, `xelatex` or `lualatex` on the computer running Orca. For a paired Orca Linux worktree, TeX and Node.js 24 or newer run on the project host, and the computer running Orca needs OpenSSH configured for that host; see [remote workspaces](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md#prerequisites).
+Use Orca Desktop 1.4.313 or later. Install the plugin from a [published version](https://github.com/gengdy1545/texpane/releases) or verify the Orca ZIP, extract it and choose **Add plugin → From a folder**. Select the folder containing `orca-plugin.json` and keep it in place. Review the permissions below before you enable the plugin.
 
-For the 0.2.0 preview, [build the plugin from source](https://github.com/gengdy1545/texpane/blob/master/docs/getting-started.md#build-from-source). In Orca, select **Add plugin → From a folder** and choose `dist/orca-plugin`. If you have a verified candidate ZIP, extract it and choose the extracted folder instead. Keep the folder in place while Orca uses it.
+Install `latexmk`, `synctex` and pdfLaTeX, XeLaTeX or LuaLaTeX on the machine that holds your project.
 
 ## First build
 
-1. Open a local or connected remote workspace and choose **TeXPane** for a `.tex` file. If the workspace contains several projects, choose one under **Project**.
-2. Check the main file and engine in the sidebar. Enable compilation only if you trust the project.
-3. Save your changes and click **Compile** above the preview.
+1. Open a workspace and a `.tex` file. For a working example, copy the entire [sample project](https://github.com/gengdy1545/texpane/tree/master/examples/texpane).
+2. In **TeXPane**, check the selected project, **Main file** and **Engine**. Use `main.tex` and pdfLaTeX for the sample.
+3. Turn on **Enable compilation** only if you trust the project. Save your file and click **Compile** above the PDF.
+4. Click **→** between the panes to find the cursor line in the PDF. Double-click PDF text to return to its source. **←** follows your reading position.
 
-Use **→** to find the cursor line in the PDF. Double-click the PDF to return to the source. **←** follows your last visible click or estimates the current reading position.
+A failed build leaves the last successful PDF visible. Check **Diagnostics** for the first error. See the [user guide](https://github.com/gengdy1545/texpane/blob/master/docs/user-guide.md) for project discovery, navigation and counts.
 
 ## Remote workspaces
 
-Open the paired Linux workspace in Orca. Choose an **Environment** if prompted, review the host and click **Connect**. TeXPane starts a temporary service over SSH and checks the workspace root. Choose a project and enable compilation only if you trust it.
+Open a paired Linux worktree in Orca. The desktop needs OpenSSH and a matching SSH host entry. The remote host needs Node.js 22 or later and TeX. Review the selected environment and click **Connect** to start a temporary service. Choose the project and enable compilation separately.
 
-Switching sidebars or windows keeps the connection open. You can return to a background workspace within 30 minutes to resume work. **Disconnect** stops the service and removes temporary settings and build output. A fresh connection starts with compilation disabled.
-
-Orca remote workspaces use only this managed SSH flow. For browser editing on a project host, the separate [browser workspace](https://github.com/gengdy1545/texpane/blob/master/docs/browser-workspace.md) distribution does not use the plugin. See [remote workspaces](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md) for prerequisites, recovery and security.
+Switching workspaces keeps the session open. **Disconnect** removes the temporary settings and build output. A new session starts with compilation off. See [remote setup and recovery](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md).
 
 ## Permissions
 
-The trusted worker runs as your user. It uses `workspace:read` to identify the active workspace and `workspace:write` to open source files. These capabilities also expose workspace and terminal metadata and allow workspace management and built-in commands. Code changes in an approved development folder may run automatically.
+The trusted worker runs as your user. TeXPane uses `workspace:read` to identify the active workspace and `workspace:write` to open files. These grants also allow access to workspace and terminal metadata, workspace management and built-in commands. Changes to an approved development folder may run automatically.
 
-For managed remote workspaces, the worker reads Orca host, environment and worktree metadata through the Orca CLI. If prompted, choose an **Environment**; only the chosen environment is queried. OpenSSH starts only after you review the verified environment and click **Connect**. It does not install software globally or save tokens or connection endpoints. Connecting or selecting a project does not trust the project or enable compilation. TeX runs on the project host with shell escape and latexmk startup files disabled. These flags do not sandbox untrusted TeX. TeXPane stores local settings, logs and builds under `~/.texpane`. Managed remote state lives in a temporary runtime directory that is removed on disconnect.
+TeXPane stores local settings and builds under `~/.texpane`. It reads pairing information through the Orca CLI and starts SSH only after you choose **Connect**. TeX can read files available to your account even with shell escape disabled.
 
-[MIT license](https://github.com/gengdy1545/texpane/blob/master/LICENSE) · [Remote workspaces](https://github.com/gengdy1545/texpane/blob/master/docs/remote-development.md) · [Browser workspace](https://github.com/gengdy1545/texpane/blob/master/docs/browser-workspace.md)
+[Security](https://github.com/gengdy1545/texpane/blob/master/SECURITY.md) · [Report an issue](https://github.com/gengdy1545/texpane/issues) · [MIT license](https://github.com/gengdy1545/texpane/blob/master/LICENSE)
 
-Third-party notices ship in `dist/THIRD_PARTY_NOTICES.txt`.
+Bundled licenses are in `dist/THIRD_PARTY_NOTICES.txt`.

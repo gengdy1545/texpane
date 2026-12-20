@@ -21,8 +21,8 @@ export function isHanCodePoint(cp: number): boolean {
 }
 
 export const LETTER_RE = /^\p{L}$/u;
-export const MARK_RE = /^\p{M}$/u;
-export const NUMBER_RE = /^\p{N}$/u;
+const MARK_RE = /^\p{M}$/u;
+const NUMBER_RE = /^\p{N}$/u;
 
 export function isWordCodePoint(ch: string): boolean {
   return LETTER_RE.test(ch) || MARK_RE.test(ch) || NUMBER_RE.test(ch);

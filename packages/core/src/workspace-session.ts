@@ -173,7 +173,8 @@ export class WorkspaceSession {
     };
   }
 
-  private cloneSelection(): ProjectSelection {
+  /** Selection checks do not need a deep copy of the project tree and build state. */
+  getSelection(): ProjectSelection {
     return {
       directory: this.selection.directory,
       projects: [...this.selection.projects],
@@ -205,7 +206,7 @@ export class WorkspaceSession {
       ...state,
       projectRoot: this.rootReal,
       projectName: this.projectName,
-      selection: this.cloneSelection(),
+      selection: this.getSelection(),
       ...(this.fallbackFiles.length ? { fallbackFiles: [...this.fallbackFiles] } : {})
     };
   }
@@ -227,7 +228,7 @@ export class WorkspaceSession {
       updatedAt: Date.now(),
       watchEnabled: false,
       serverVersion: this.serverVersion,
-      selection: this.cloneSelection(),
+      selection: this.getSelection(),
       ...(this.fallbackFiles.length ? { fallbackFiles: [...this.fallbackFiles] } : {})
     };
   }

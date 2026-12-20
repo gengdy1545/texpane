@@ -14,7 +14,7 @@ export function serverBuildOptions({ root: base = root, outfile }) {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node24',
+    target: 'node22',
     sourcemap: false,
     metafile: true,
     logLevel: 'warning'

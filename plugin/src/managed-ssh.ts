@@ -18,6 +18,8 @@ export type ManagedSshErrorCode =
   | 'invalid_options'
   | 'spawn_failed'
   | 'node_required'
+  | 'node_incompatible'
+  | 'node_runtime_invalid'
   | 'unsafe_ssh_config'
   | 'launch_failed'
   | 'launch_timeout'
@@ -37,7 +39,9 @@ const SAFE_MESSAGES: Record<ManagedSshErrorCode, string> = {
   invalid_launch: 'The remote launch command is invalid.',
   invalid_options: 'Managed SSH lifecycle options are invalid.',
   spawn_failed: 'Could not start the OpenSSH process.',
-  node_required: 'The remote host requires Node.js 24 or newer to run TeXPane.',
+  node_required: 'The remote host requires Node.js 22 or newer to run TeXPane.',
+  node_incompatible: 'The remote Node.js version is incompatible. Upgrade to Node.js 22 or newer.',
+  node_runtime_invalid: 'Remote Node.js runtime verification failed.',
   unsafe_ssh_config: 'The SSH alias configuration contains unsafe forwarding options.',
   launch_failed: 'The remote TeXPane service did not start.',
   launch_timeout: 'The remote TeXPane service did not start in time.',
@@ -146,7 +150,7 @@ export interface ManagedSshStartOptions {
   readonly spawn?: ManagedSshSpawn;
 }
 
-export type ManagedSshExitReason = 'closed' | 'launcher_exit' | 'tunnel_exit';
+type ManagedSshExitReason = 'closed' | 'launcher_exit' | 'tunnel_exit';
 
 /** Exit notification for a managed connection. Only a caller-requested close is expected. */
 export interface ManagedSshExit {
@@ -156,7 +160,7 @@ export interface ManagedSshExit {
   readonly signal: NodeJS.Signals | null;
 }
 
-export interface ManagedSshClientOptions {
+interface ManagedSshClientOptions {
   requestTimeoutMs?: number;
   maxResponseBytes?: number;
 }
@@ -520,7 +524,12 @@ function isUnsafeSshConfigLine(line: string): boolean {
 
 function launchFailureForEnd(end: ProcessEnd | null): ManagedSshError {
   if (end?.kind === 'error') return new ManagedSshError('spawn_failed');
-  if (end?.kind === 'exit' && end.code === 4) return new ManagedSshError('node_required');
+  // Use launcher exit codes only. SSH diagnostics may include private or untrusted text.
+  if (end?.kind === 'exit') {
+    if (end.code === 4) return new ManagedSshError('node_required');
+    if (end.code === 8) return new ManagedSshError('node_incompatible');
+    if (end.code === 9) return new ManagedSshError('node_runtime_invalid');
+  }
   return new ManagedSshError('launch_failed');
 }
 

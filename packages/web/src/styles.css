@@ -575,6 +575,22 @@ input {
   overflow: hidden;
 }
 
+.editor-host .cm-scroller,
+.pdf-container {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 34%, transparent) transparent;
+}
+
+.editor-host .cm-scroller:hover,
+.pdf-container:hover {
+  scrollbar-color: color-mix(in srgb, var(--muted) 48%, transparent) transparent;
+}
+
+.editor-host .cm-scroller:active,
+.pdf-container:active {
+  scrollbar-color: color-mix(in srgb, var(--muted) 62%, transparent) transparent;
+}
+
 .editor-host .cm-editor {
   height: 100%;
 }
@@ -862,18 +878,6 @@ body.resizing {
   100% {
     background: rgba(255, 196, 0, 0.42);
   }
-}
-
-.pdf-hint {
-  flex: none;
-  padding: 4px 10px;
-  font-size: 11px;
-  color: var(--muted);
-  border-top: 1px solid var(--border);
-  background: var(--panel);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* ------------------------------- toast/dialog -------------------------- */

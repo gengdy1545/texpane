@@ -38,7 +38,7 @@
         >
           PDF only
         </button>
-        <button data-i18n id="compileBtn" class="btn primary" title="Compile the main document">Compile</button>
+        <button data-i18n id="compileBtn" class="btn primary">Compile</button>
         <button data-i18n id="stopBtn" class="btn" title="Stop compilation" disabled>Stop</button>
         <button data-i18n id="configBtn" class="btn ghost" title="View settings and build command">
           Settings
@@ -98,9 +98,7 @@
             <span id="saveState" class="save-state"></span>
             <div class="spacer"></div>
             <button data-i18n id="saveBtn" class="btn small" title="Save file (⌘/Ctrl+S)">Save</button>
-            <button data-i18n id="forwardSyncBtn" class="btn small" title="Highlight the current line in the PDF">
-              Go to PDF →
-            </button>
+            <button data-i18n id="forwardSyncBtn" class="btn small" title="Jump to PDF">Go to PDF →</button>
           </div>
           <div id="conflictBanner" class="banner inline hidden">
             <span id="conflictText"></span>
@@ -122,7 +120,14 @@
             <pre id="logPanel" class="panel-body log hidden"></pre>
           </div>
         </section>
-        <div data-i18n id="splitter" class="splitter" title="Drag to resize the panes"></div>
+        <div
+          data-i18n
+          id="splitter"
+          class="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Drag to resize the panes"
+        ></div>
         <section id="pdfPane" class="pdf-pane">
           <div class="pane-header pdf-toolbar">
             <span data-i18n class="pane-title"
@@ -139,7 +144,6 @@
             <span class="page-indicator" id="pageIndicator">- / -</span>
           </div>
           <div id="pdfContainer" class="pdf-container"></div>
-          <div data-i18n class="pdf-hint">Double-click the PDF to jump to the source.</div>
         </section>
       </main>
       <div id="toast" class="toast hidden"></div>

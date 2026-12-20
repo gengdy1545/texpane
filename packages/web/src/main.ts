@@ -610,9 +610,8 @@ function updateCompileUI(): void {
   statusPill.title = c.errorSummary ?? '';
   compileBtn.disabled = c.running;
   stopBtn.disabled = !c.running;
-  compileBtn.title = state.trusted
-    ? t('Compile the main document')
-    : t('Enable compilation for this trusted project first.');
+  if (state.trusted) compileBtn.removeAttribute('title');
+  else compileBtn.title = t('Enable compilation for this trusted project first.');
 }
 
 function updatePdfBadge(): void {
@@ -1186,8 +1185,7 @@ async function reverseSync(page: number, x: number, y: number): Promise<void> {
       showToast(t('No source line matches this location.'));
       return;
     }
-    const opened = await openFile(result.file, result.line, result.column ?? 0, sync.current);
-    if (opened && sync.current()) showToast(t('Opened {0} at line {1}', result.file, result.line));
+    await openFile(result.file, result.line, result.column ?? 0, sync.current);
   } catch (err) {
     if (sync.current()) showToast(t('Could not locate the source. {0}', errorMessage(err)));
   }

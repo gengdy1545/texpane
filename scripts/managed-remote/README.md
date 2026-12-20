@@ -18,7 +18,7 @@ const { command, stdin } = createManagedRemoteLaunchPlan({
   serverJs: assets.payload,
   expectedSha256: assets.sha256,
   project: approved.projectPath,
-  nodePath: '', // optional absolute preverified Node.js 24+ path
+  nodePath: '', // optional absolute preverified Node.js 22+ path
   startupTimeoutSeconds: 15 // optional 1..120
 });
 ```
@@ -41,7 +41,7 @@ The positional arguments are as follows.
 1. `workspace` — absolute path to an existing workspace root. The server discovers nested LaTeX projects inside this directory.
 2. `payload-sha256` — 64 lowercase hex characters for the exact payload bytes.
 3. `payload-length` — positive decimal byte count, at most 32 MiB.
-4. `node-path` — optional absolute path to a preverified Node.js 24+ executable. Pass an empty string to resolve `node` from `PATH` and then the verified Orca-managed fallback.
+4. `node-path` — optional absolute path to a preverified Node.js 22+ executable. Pass an empty string to resolve `node` from `PATH` and then check the fallback locations below.
 5. `startup-timeout-seconds` — optional integer from 1 to 120. The default is 15.
 
 ## stdin and stdout interface
@@ -80,14 +80,18 @@ The private runtime directory is the working directory, and `NODE_OPTIONS` and `
 | 0 | Clean shutdown after stdin EOF. |
 | 2 | Invalid arguments, workspace path or header. |
 | 3 | Payload incomplete, hash mismatch or runtime setup failure. |
-| 4 | Node.js missing, older than 24, or the Orca-managed fallback failed verification (`node_missing`, `node_incompatible`, `node_runtime_invalid`). |
+| 4 | Node.js missing (`node_missing`). |
 | 5 | Startup timeout or server exited before reporting startup data. |
 | 6 | Server exited unexpectedly before stdin closed. |
 | 7 | Signal-triggered shutdown (`SIGHUP`, `SIGINT`, `SIGTERM`). |
+| 8 | Node.js older than 22 (`node_incompatible`). |
+| 9 | Runtime verification or version probe failed (`node_runtime_invalid`). |
 
 ## Node.js handling
 
-The launcher accepts an explicit preverified Node.js 24+ `node-path`, a `node` on `PATH` that reports major version 24 or newer, or the verified Orca-managed runtime fallback implemented by `verify_orca_node()` in `launcher.sh`. It never downloads, installs or modifies permissions or user configuration. See [remote workspaces](../../docs/remote-development.md) for prerequisites, supported hosts and user-facing troubleshooting. The standalone server and [browser workspace](../../docs/browser-workspace.md) are a separate distribution that does not use this launcher.
+An explicit preverified Node.js 22+ `node-path` takes precedence and disables fallback. Otherwise the launcher tries the SSH session's `PATH`, then Orca's pinned runtime via `verify_orca_node()`. Failed verification stops the launch. When no pinned runtime is present, the launcher checks user-owned installations under `~/.local` and `~/.nvm` without sourcing profiles. It checks each path component for symlinks, ownership and write permissions before invoking `--version`. The launcher never installs software or changes user configuration. See [remote workspaces](../../docs/remote-development.md) for prerequisites, supported hosts and user-facing troubleshooting. The standalone server and [browser workspace](../../docs/browser-workspace.md) are a separate distribution that does not use this launcher.
+
+The pinned Orca runtime may have group-writable subdirectories when `~/.orca-remote` belongs to the SSH user and has mode `0700`. The check still rejects group write access to the home directory, the Orca root and the executable. It rejects world write access and symlinks throughout. The pinned size and SHA-256 checks always apply. This exception does not extend to user installations under `~/.local` or `~/.nvm`.
 
 ## Local checks
 

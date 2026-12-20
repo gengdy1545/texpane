@@ -38,6 +38,7 @@ const toolNames = [
   'id',
   'ls',
   'stat',
+  'sort',
   'uname',
   'sha256sum',
   'shasum',
@@ -526,7 +527,136 @@ describe('managed remote launcher helpers', () => {
   });
 });
 
+describe('managed Node discovery', () => {
+  async function probe(box: Awaited<ReturnType<typeof sandbox>>, tools: string) {
+    const payload = Buffer.from('test');
+    const launcher = startLauncherArgs(
+      await readLauncherSource(),
+      { project: box.project, sha256: sha256Hex(payload), length: payload.length },
+      baseEnv(box, { PATH: tools, FAKE_NODE_STARTUP_JSON: FAKE_STARTUP_JSON })
+    );
+    launcher.child.stdin.write(encodeLaunchInput(payload));
+    return launcher;
+  }
+
+  async function userNode(home: string, relative: string, content: string) {
+    const file = path.join(home, relative, 'bin/node');
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeExecutable(file, content);
+    return file;
+  }
+
+  it.each(['.local', '.local/node22', '.local/node24', '.nvm/versions/node/v22.10.0'])(
+    'finds a trusted Node in %s with an old SSH PATH',
+    async relative => {
+      const box = await sandbox();
+      const tools = path.join(box.root, 'tools');
+      await makeToolBin(tools, { node: 'fake10' });
+      await userNode(box.home, relative, fakeNodeScript('v22.0.0'));
+      const marker = path.join(box.home, 'PROFILE_EXECUTED');
+      await fs.writeFile(path.join(box.home, '.profile'), `: > "${marker}"\n`);
+      if (relative.startsWith('.nvm')) {
+        await userNode(box.home, '.nvm/versions/node/v22.9.0', `#!/bin/sh\n: > "${marker}"\nexit 1\n`);
+      }
+      const launcher = await probe(box, tools);
+      expect(await launcher.nextLine()).toBe(FAKE_STARTUP_JSON);
+      launcher.child.stdin.end();
+      expect((await launcher.waitExit()).code).toBe(0);
+      expect(await pathExists(marker)).toBe(false);
+      expect(await runtimeEntries(box.runtime)).toEqual([]);
+    }
+  );
+
+  it('prefers a compatible SSH PATH and never probes a home installation in that case', async () => {
+    const box = await sandbox();
+    const tools = path.join(box.root, 'tools');
+    await makeToolBin(tools, { node: 'custom', nodeScript: fakeNodeScript('v22.0.0') });
+    const marker = path.join(box.home, 'UNUSED');
+    await userNode(box.home, '.local', `#!/bin/sh\n: > "${marker}"\nexit 1\n`);
+    const launcher = await probe(box, tools);
+    expect(await launcher.nextLine()).toBe(FAKE_STARTUP_JSON);
+    launcher.child.stdin.end();
+    expect((await launcher.waitExit()).code).toBe(0);
+    expect(await pathExists(marker)).toBe(false);
+  });
+
+  it.each(['symlink', 'writable directory', 'writable executable'])(
+    'never executes a home candidate with a %s',
+    async kind => {
+      const box = await sandbox();
+      const tools = path.join(box.root, 'tools');
+      await makeToolBin(tools, { node: 'none' });
+      const marker = path.join(box.home, 'UNSAFE');
+      const file = await userNode(box.home, '.nvm/versions/node/v24.1.0', `#!/bin/sh\n: > "${marker}"\nexit 1\n`);
+      if (kind === 'symlink') {
+        await fs.rename(file, file + '.real');
+        await fs.symlink(file + '.real', file);
+      } else {
+        await fs.chmod(kind === 'writable directory' ? path.dirname(file) : file, 0o777);
+      }
+      const launcher = await probe(box, tools);
+      expect((await launcher.waitExit()).code).toBe(9);
+      expect(launcher.stderr()).toContain('node_runtime_invalid');
+      expect(await pathExists(marker)).toBe(false);
+      expect(await runtimeEntries(box.runtime)).toEqual([]);
+    }
+  );
+});
+
 describe('managed remote launcher Orca Node fallback', () => {
+  it.each([
+    ['private parent', true],
+    ['traversable parent', false],
+    ['writable home', false],
+    ['world-writable directory', false],
+    ['group-writable binary', false],
+    ['symlinked directory', false],
+    ['altered binary', false]
+  ] as const)('checks group-writable Orca runtime directories with a %s', async (scenario, allowed) => {
+    const box = await sandbox();
+    const tools = path.join(box.root, 'tools');
+    await makeToolBin(tools, { node: 'custom', nodeScript: '#!/bin/sh\necho v12.22.9\n' });
+    await makeFakeUnameBin(path.join(box.root, 'linux'), 'Linux', 'x86_64');
+
+    // Pin the small fixture in this test's launcher only. Exercise real stat and SHA-256 checks.
+    const content = fakeNodeScript('v24.22.3');
+    const pin = { sha256: sha256Hex(Buffer.from(content)), size: Buffer.byteLength(content) };
+    const source = (await readLauncherSource())
+      .replace(`von_sha=${ORCA_NODE_PINS.x64.sha256}`, `von_sha=${pin.sha256}`)
+      .replace(`von_size=${ORCA_NODE_PINS.x64.size}`, `von_size=${pin.size}`);
+    const { dir, candidate } = await makeOrcaFallback(box.home, pin, { content, mode: 0o755, dirMode: 0o775 });
+    await fs.chmod(box.home, scenario === 'writable home' ? 0o775 : 0o755);
+    await fs.chmod(path.join(box.home, '.orca-remote'), scenario === 'traversable parent' ? 0o755 : 0o700);
+    if (scenario === 'world-writable directory') await fs.chmod(dir, 0o777);
+    if (scenario === 'group-writable binary') await fs.chmod(candidate, 0o775);
+    if (scenario === 'altered binary') await fs.writeFile(candidate, content.replace('v24.22.3', 'v24.22.4'));
+    if (scenario === 'symlinked directory') {
+      await fs.rename(dir, dir + '.real');
+      await fs.symlink(dir + '.real', dir);
+    }
+
+    const marker = path.join(box.root, 'version-probed');
+    const payload = Buffer.from('test');
+    const launcher = startLauncherArgs(
+      source,
+      { project: box.project, sha256: sha256Hex(payload), length: payload.length },
+      baseEnv(box, {
+        PATH: `${path.join(box.root, 'linux')}:${tools}`,
+        FAKE_NODE_VERSION_ENV: marker,
+        FAKE_NODE_STARTUP_JSON: FAKE_STARTUP_JSON
+      })
+    );
+    launcher.child.stdin.write(encodeLaunchInput(payload));
+    if (allowed) {
+      expect(await launcher.nextLine()).toBe(FAKE_STARTUP_JSON);
+      launcher.child.stdin.end();
+    }
+    expect((await launcher.waitExit()).code, launcher.stderr()).toBe(allowed ? 0 : 9);
+    if (!allowed) expect(launcher.stderr()).toContain('node_runtime_invalid');
+    expect(await pathExists(marker)).toBe(allowed);
+    expect(await runtimeEntries(box.runtime)).toEqual([]);
+  });
+
   it('rejects a fallback candidate with a wrong digest or size without executing it', async () => {
     const box = await sandbox();
     const source = await readLauncherSource();
@@ -557,7 +687,7 @@ while :; do sleep 0.1; done
     );
     wrongSize.child.stdin.write(input);
     const wrongSizeExit = await wrongSize.waitExit();
-    expect(wrongSizeExit.code).toBe(4);
+    expect(wrongSizeExit.code).toBe(9);
     expect(wrongSize.stderr()).toContain('node_runtime_invalid');
     expect(await pathExists(marker)).toBe(false);
     expect(await runtimeEntries(box.runtime)).toEqual([]);
@@ -571,7 +701,7 @@ while :; do sleep 0.1; done
     );
     wrongDigest.child.stdin.write(input);
     const wrongDigestExit = await wrongDigest.waitExit(15000);
-    expect(wrongDigestExit.code).toBe(4);
+    expect(wrongDigestExit.code).toBe(9);
     expect(wrongDigest.stderr()).toContain('node_runtime_invalid');
     expect(await pathExists(marker)).toBe(false);
     expect(await runtimeEntries(box.runtime)).toEqual([]);
@@ -612,7 +742,7 @@ while :; do sleep 0.1; done
     );
     symlinked.child.stdin.write(input);
     const symlinkExit = await symlinked.waitExit();
-    expect(symlinkExit.code).toBe(4);
+    expect(symlinkExit.code).toBe(9);
     expect(symlinked.stderr()).toContain('node_runtime_invalid');
     expect(await pathExists(marker)).toBe(false);
     expect(await runtimeEntries(box.runtime)).toEqual([]);
@@ -626,7 +756,7 @@ while :; do sleep 0.1; done
     );
     writable.child.stdin.write(input);
     const writableExit = await writable.waitExit();
-    expect(writableExit.code).toBe(4);
+    expect(writableExit.code).toBe(9);
     expect(writable.stderr()).toContain('node_runtime_invalid');
     expect(await pathExists(marker)).toBe(false);
     expect(await runtimeEntries(box.runtime)).toEqual([]);
@@ -670,7 +800,7 @@ while :; do sleep 0.1; done
     const missingExit = await missing.waitExit();
     expect(missingExit.code).toBe(4);
     expect(missing.stderr()).toContain('node_missing');
-    expect(missing.stderr()).toContain('Node.js 24');
+    expect(missing.stderr()).toContain('Node.js 22');
     expect(await runtimeEntries(box.runtime)).toEqual([]);
 
     const unsupported = startLauncherArgs(
@@ -691,14 +821,17 @@ while :; do sleep 0.1; done
     );
     old.child.stdin.write(input);
     const oldExit = await old.waitExit();
-    expect(oldExit.code).toBe(4);
+    expect(oldExit.code).toBe(8);
     expect(old.stderr()).toContain('node_incompatible');
     expect(await runtimeEntries(box.runtime)).toEqual([]);
   });
 });
 
 describe('managed remote launcher runtime', () => {
-  it('starts the verified standalone server payload and cleans up on stdin EOF', async () => {
+  const runtimes = process.env.TEXPANE_TEST_SERVER_NODE
+    ? [process.execPath, process.env.TEXPANE_TEST_SERVER_NODE]
+    : [process.execPath];
+  it.each(runtimes)('starts the verified standalone server with %s and cleans up on stdin EOF', async nodePath => {
     const box = await sandbox();
     await fs.writeFile(
       path.join(box.project, 'main.tex'),
@@ -713,7 +846,7 @@ describe('managed remote launcher runtime', () => {
       serverJs,
       expectedSha256: serverSha256,
       project: box.project,
-      nodePath: process.execPath,
+      nodePath,
       startupTimeoutSeconds: 10
     });
     const launcher = startProcess('/bin/sh', ['-c', plan.command], baseEnv(box));
@@ -926,7 +1059,7 @@ describe('managed remote launcher runtime', () => {
     expect(await runtimeEntries(box.runtime)).toEqual([]);
   });
 
-  it('rejects Node older than 24 from PATH and from an explicit path', async () => {
+  it('rejects Node older than 22 from PATH and from an explicit path', async () => {
     const box = await sandbox();
     const source = await readLauncherSource();
     const payload = Buffer.from('console.log("x");\n');
@@ -942,13 +1075,13 @@ describe('managed remote launcher runtime', () => {
     );
     oldPath.child.stdin.write(input);
     const oldPathExit = await oldPath.waitExit();
-    expect(oldPathExit.code).toBe(4);
+    expect(oldPathExit.code).toBe(8);
     expect(oldPath.stderr()).toContain('node_incompatible');
-    expect(oldPath.stderr()).toContain('24');
+    expect(oldPath.stderr()).toContain('22');
     expect(await runtimeEntries(box.runtime)).toEqual([]);
 
     const oldNode = path.join(box.root, 'old-node');
-    await writeExecutable(oldNode, fakeNodeScript('v23.99.99'));
+    await writeExecutable(oldNode, fakeNodeScript('v21.99.99'));
     const oldExplicit = startLauncherArgs(
       source,
       { project: box.project, sha256: sha, length: payload.length, nodePath: oldNode },
@@ -956,10 +1089,10 @@ describe('managed remote launcher runtime', () => {
     );
     oldExplicit.child.stdin.write(input);
     const oldExplicitExit = await oldExplicit.waitExit();
-    expect(oldExplicitExit.code).toBe(4);
+    expect(oldExplicitExit.code).toBe(8);
     expect(oldExplicit.stderr()).toContain('node_incompatible');
     expect(oldExplicit.stderr()).not.toContain(oldNode);
-    expect(oldExplicit.stderr()).not.toContain('v23.99.99');
+    expect(oldExplicit.stderr()).not.toContain('v21.99.99');
     expect(await runtimeEntries(box.runtime)).toEqual([]);
   });
 
@@ -981,7 +1114,7 @@ describe('managed remote launcher runtime', () => {
     const missingExit = await missing.waitExit();
     expect(missingExit.code).toBe(4);
     expect(missing.stderr()).toContain('node_missing');
-    expect(missing.stderr()).toContain('Node.js 24');
+    expect(missing.stderr()).toContain('Node.js 22');
     expect(await runtimeEntries(box.runtime)).toEqual([]);
 
     const badExplicit = startLauncherArgs(

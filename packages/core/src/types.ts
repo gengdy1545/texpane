@@ -165,6 +165,8 @@ export interface ProjectState {
   mainSource: 'pinned' | 'auto' | 'none';
   files: FileNode[];
   sourceFiles: string[];
+  /** Session-local change number for the saved TeX sources. */
+  wordSourceRevision?: number;
   outline: OutlineItem[];
   compile: CompileState;
   pdf: PdfInfo | null;

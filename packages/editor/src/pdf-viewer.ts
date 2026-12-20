@@ -26,21 +26,18 @@ export type { ReadingPosition } from './pdf-position.js';
 export interface PdfViewerText {
   loading: string;
   empty: string;
-  doubleClick: string;
   loadFailed(detail: string): string;
 }
 
 const ENGLISH_TEXT: PdfViewerText = {
   loading: 'Loading PDF…',
   empty: 'No compiled PDF yet. Enable compilation and click “Compile” to show a live preview here.',
-  doubleClick: 'Double-click to jump to the matching source line',
   loadFailed: detail => `Failed to load PDF: ${detail}`
 };
 
 const CHINESE_TEXT: PdfViewerText = {
   loading: '正在加载 PDF…',
   empty: '尚无编译结果。启用编译并点击“编译”后，这里会显示实时预览。',
-  doubleClick: '双击可跳转到对应源码行',
   loadFailed: detail => `PDF 加载失败：${detail}`
 };
 
@@ -56,6 +53,14 @@ export interface PdfStatus {
   pageCount: number;
   zoom: number;
   zoomMode: 'fit' | 'custom';
+}
+
+/** Portable reading position for two views of the same PDF revision. */
+export interface PdfViewport {
+  anchor: ViewportAnchor;
+  scrollLeft: number;
+  zoom: number;
+  zoomMode: PdfStatus['zoomMode'];
 }
 
 export interface PdfViewerCallbacks {
@@ -100,6 +105,7 @@ interface PageEntry {
 }
 
 interface OpenContext {
+  scrollLeft?: number;
   ratio: number;
   previousZoom: number;
   previousMode: 'fit' | 'custom';
@@ -144,12 +150,14 @@ export class PdfViewer {
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private highlightEl: HTMLElement | null = null;
   private scrollRaf = 0;
+  private resizeRaf = 0;
   private readonly listeners = new AbortController();
   private resizeObserver: ResizeObserver | null = null;
   private pumpRunning = false;
   private pumpAgain = false;
   /** True while a pointer-anchored wheel/pinch zoom gesture is applying temporary layout. */
   private zooming = false;
+  private renderingSuspended = false;
   private wheelRaf = 0;
   private wheelFactor = 1;
   private wheelAnchorX = 0;
@@ -204,16 +212,27 @@ export class PdfViewer {
       signal: this.listeners.signal
     });
     this.container.addEventListener('click', event => this.handleClick(event), { signal: this.listeners.signal });
+    this.container.addEventListener('dblclick', event => this.handleDoubleClick(event), {
+      signal: this.listeners.signal
+    });
     if (typeof ResizeObserver !== 'undefined') {
       const observer = new ResizeObserver(() => {
-        if (this.zoomMode === 'fit' && this.entries.length > 0 && this.doc) {
-          const next = this.computeFitZoom();
-          if (Math.abs(next - this.zoom) > 0.01) {
-            this.zoom = next;
-            this.layoutPages(true);
-            this.scheduleRender();
+        // Fitting pages can itself change scrollbar visibility. Defer those
+        // writes beyond the observer delivery cycle, and skip hidden tabs.
+        if (this.resizeRaf || !this.doc) return;
+        this.resizeRaf = requestAnimationFrame(() => {
+          this.resizeRaf = 0;
+          if (!this.doc || !this.entries.length || !this.container.clientWidth) return;
+          if (this.zoomMode === 'fit') {
+            const next = this.computeFitZoom();
+            if (Math.abs(next - this.zoom) > 0.01) {
+              this.zoom = next;
+              this.layoutPages(true);
+              this.emit();
+            }
           }
-        }
+          this.scheduleRender();
+        });
       });
       observer.observe(this.container);
       this.resizeObserver = observer;
@@ -265,6 +284,19 @@ export class PdfViewer {
       zoom: this.zoom,
       zoomMode: this.zoomMode
     };
+  }
+
+  /** Reclaim page bitmaps in a long-hidden editor without losing its PDF, zoom or anchor. */
+  setRenderingSuspended(suspended: boolean): void {
+    if (suspended === this.renderingSuspended) return;
+    this.renderingSuspended = suspended;
+    if (suspended) {
+      this.pumpAgain = false;
+      this.textBoxCache.clear();
+      for (const entry of this.entries) this.releaseEntry(entry);
+    } else {
+      this.scheduleRender();
+    }
   }
 
   private cancelRenders(): void {
@@ -456,6 +488,30 @@ export class PdfViewer {
     this.zooming = false;
   }
 
+  captureViewport(): PdfViewport | null {
+    if (!this.doc || this.loading) return null;
+    const { scrollTop, scrollLeft } = this.container;
+    const anchor = captureViewportAnchor(this.spanSource(), scrollTop);
+    return anchor && { anchor, scrollLeft, zoom: this.zoom, zoomMode: this.zoomMode };
+  }
+
+  /** Move an already open view without discarding its document or page rasters. */
+  restoreViewport(view: PdfViewport): void {
+    if (!this.doc || this.loading) return;
+    this.cancelZoomGesture();
+    this.invalidateReadingPosition();
+    this.zoomMode = view.zoomMode;
+    const zoom = view.zoomMode === 'fit' ? this.computeFitZoom() : clampZoom(view.zoom);
+    if (zoom !== this.zoom) {
+      this.zoom = zoom;
+      this.layoutPages(false);
+    }
+    this.container.scrollLeft = view.scrollLeft;
+    this.restoreAnchor(view.anchor);
+    this.scheduleRender();
+    this.emit();
+  }
+
   private captureContext(preserve: boolean): OpenContext {
     const el = this.container;
     const scrollable = preserve && el.scrollHeight > el.clientHeight;
@@ -534,10 +590,20 @@ export class PdfViewer {
    * the Orca plugin frame). The bytes are kept for refresh/reload. Preserves zoom and relative
    * scroll position unless preserved=false.
    */
-  async loadBytes(data: Uint8Array, preserve = true): Promise<void> {
+  async loadBytes(data: Uint8Array, preserve: boolean | PdfViewport = true): Promise<void> {
     const gen = ++this.generation;
     this.invalidateReadingPosition();
-    const context = this.captureContext(preserve);
+    const context =
+      typeof preserve === 'boolean'
+        ? this.captureContext(preserve)
+        : {
+            ratio: 0,
+            previousZoom: clampZoom(preserve.zoom),
+            previousMode: preserve.zoomMode,
+            previousPage: preserve.anchor.page,
+            anchor: preserve.anchor,
+            scrollLeft: preserve.scrollLeft
+          };
     this.cancelZoomGesture();
     this.currentUrl = null;
     this.currentBytes = data;
@@ -652,13 +718,11 @@ export class PdfViewer {
       const wrapper = document.createElement('div');
       wrapper.className = 'pdf-page';
       wrapper.dataset.page = String(i);
-      wrapper.title = this.text.doubleClick;
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-canvas';
       canvas.width = canvas.height = 0;
       wrapper.appendChild(canvas);
       this.container.appendChild(wrapper);
-      wrapper.addEventListener('dblclick', event => this.handleDoubleClick(i, wrapper, event));
       this.entries.push({
         number: i,
         proxy,
@@ -795,7 +859,7 @@ export class PdfViewer {
    * hold a raster for the current zoom. Only a bounded set of pages is ever rasterized.
    */
   private scheduleRender(): void {
-    if (!this.doc || this.entries.length === 0) return;
+    if (this.renderingSuspended || !this.doc || this.entries.length === 0) return;
     // Deferred while a pinch/wheel zoom gesture is active; one redraw happens on settle.
     if (this.zooming) return;
     const visible = new Set(this.visibleEntries());
@@ -833,6 +897,7 @@ export class PdfViewer {
     const key = this.renderKey();
     const queue = this.visibleEntries().filter(entry => entry.renderKey !== key && entry.task === null);
     for (const entry of queue) {
+      if (this.renderingSuspended) return;
       if (this.zooming || gen !== this.generation || key !== this.renderKey()) {
         if (!this.zooming) this.pumpAgain = true;
         return;
@@ -853,6 +918,7 @@ export class PdfViewer {
       !proxy ||
       gen !== this.generation ||
       entry.proxy !== proxy ||
+      this.renderingSuspended ||
       this.zooming ||
       key !== this.renderKey() ||
       this.entries[entry.number - 1] !== entry ||
@@ -891,6 +957,7 @@ export class PdfViewer {
 
   private restoreScroll(context: OpenContext): void {
     const el = this.container;
+    if (context.scrollLeft !== undefined) el.scrollLeft = context.scrollLeft;
     if (context.anchor && this.entries.length > 0) {
       this.restoreAnchor(context.anchor);
       return;
@@ -922,12 +989,22 @@ export class PdfViewer {
     }
   }
 
-  private handleDoubleClick(pageNumber: number, wrapper: HTMLElement, event: MouseEvent): void {
-    const rect = wrapper.getBoundingClientRect();
+  private clickedPage(event: MouseEvent): PageEntry | null {
+    if (!this.doc || event.button !== 0 || !(this.zoom > 0)) return null;
+    const target = event.target instanceof Element ? event.target.closest('.pdf-page') : null;
+    if (!target) return null;
+    const entry = this.entries[Number(target.getAttribute('data-page')) - 1];
+    return entry && entry.wrapper === target ? entry : null;
+  }
+
+  private handleDoubleClick(event: MouseEvent): void {
+    const entry = this.clickedPage(event);
+    if (!entry) return;
+    const rect = entry.wrapper.getBoundingClientRect();
     const bx = (event.clientX - rect.left) / this.zoom;
     const by = (event.clientY - rect.top) / this.zoom;
     if (bx < 0 || by < 0) return;
-    this.callbacks.onSyncToSource(pageNumber, bx, by);
+    this.callbacks.onSyncToSource(entry.number, bx, by);
   }
 
   setZoom(zoom: number): void {
@@ -1022,11 +1099,9 @@ export class PdfViewer {
 
   /** Records the last ordinary primary click on a page in page-local PDF points. */
   private handleClick(event: MouseEvent): void {
-    if (!this.doc || event.button !== 0 || event.detail > 1) return;
-    const target = event.target instanceof Element ? event.target.closest('.pdf-page') : null;
-    if (!target) return;
-    const entry = this.entries[Number(target.getAttribute('data-page')) - 1];
-    if (!entry || entry.wrapper !== target || !(this.zoom > 0)) return;
+    if (event.detail > 1) return;
+    const entry = this.clickedPage(event);
+    if (!entry) return;
     const rect = entry.wrapper.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return;
     const x = (event.clientX - rect.left) / this.zoom;
@@ -1167,6 +1242,10 @@ export class PdfViewer {
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
+    }
+    if (this.resizeRaf) {
+      cancelAnimationFrame(this.resizeRaf);
+      this.resizeRaf = 0;
     }
     if (this.scrollRaf) {
       cancelAnimationFrame(this.scrollRaf);

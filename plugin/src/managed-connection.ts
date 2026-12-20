@@ -18,9 +18,9 @@ import {
 import type { ManagedChoice, ManagedConnectionCode } from './protocol.js';
 import { createManagedRemoteLaunchPlan } from '../../scripts/managed-remote/remote-command.mjs';
 
-export const MANAGED_TOKEN_TTL_MS = 120_000;
+const MANAGED_TOKEN_TTL_MS = 120_000;
 export const MAX_MANAGED_TOKENS = 32;
-export const MAX_MANAGED_CHOICES = 16;
+const MAX_MANAGED_CHOICES = 16;
 
 export interface ManagedConnectionDeps {
   readonly cli: OrcaCliRunner;
@@ -325,6 +325,10 @@ export function managedCodeForSshError(error: unknown): ManagedConnectionCode {
       return 'cancelled';
     case 'node_required':
       return 'managed_node_required';
+    case 'node_incompatible':
+      return 'managed_node_incompatible';
+    case 'node_runtime_invalid':
+      return 'managed_node_runtime_invalid';
     case 'launch_timeout':
     case 'tunnel_timeout':
       return 'managed_timeout';

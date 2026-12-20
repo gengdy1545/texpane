@@ -18,13 +18,11 @@ export const zhCN = {
   'PDF only': '仅 PDF',
   'Drag to resize the panes': '拖动调整编辑器与 PDF 预览宽度',
   'SyncTeX navigation': '源码与 PDF 定位',
-  'Show the cursor line in the PDF': '在 PDF 中定位光标所在行',
+  'Jump to PDF': '跳转到 PDF',
   'Go to PDF': '定位 PDF',
-  'Show the source for the reading position. Double-click the PDF for a specific point.':
-    '在源码中定位当前阅读位置（可双击 PDF 精确定位）',
+  'Jump to source': '跳转到源码',
   'Go to source': '定位源码',
   'TeXPane toolbar': 'TeXPane 编辑与预览工具栏',
-  'Compile saved files (⌘/Ctrl+S to save)': '编译已保存的内容（⌘/Ctrl+S 保存）',
   'Current source file': '当前绑定的项目源文件',
   'Current page / total pages': '当前页 / 总页数',
   'Zoom out': '缩小',
@@ -92,8 +90,6 @@ export const zhCN = {
   'Could not open the source file. {0}': '无法打开源文件：{0}',
   'Could not open {0}. Open it in Orca and use Go to source to reach line {1}.':
     '无法打开 {0}。请在 Orca 中打开该文件，再使用“定位源码”跳转到第 {1} 行。',
-  'Opened {0} at line {1}. If needed, switch to TeXPane to follow the jump.':
-    '已定位到 {0} 第 {1} 行。若系统打开源码视图，切换到 TeXPane 即可跳转。',
   'Could not locate the source. {0}': '无法定位源码：{0}',
   'Could not compile. {0}': '无法编译：{0}',
   'Could not stop compilation. {0}': '无法停止：{0}',

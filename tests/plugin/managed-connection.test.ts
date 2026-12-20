@@ -7,7 +7,6 @@ import {
   managedCodeForSshError
 } from '../../plugin/src/managed-connection.js';
 import { ManagedSshError } from '../../plugin/src/managed-ssh.js';
-import { WORKSPACE_IDLE_MS } from '../../plugin/src/remote-connection.js';
 import type { ManagedTargetReason } from '../../plugin/src/managed-target.js';
 import {
   ALIAS,
@@ -154,6 +153,10 @@ describe('managed token store', () => {
   it('maps sanitized managed error codes', () => {
     expect(managedCodeForSshError(new ManagedSshError('cancelled'))).toBe('cancelled');
     expect(managedCodeForSshError(new ManagedSshError('node_required'))).toBe('managed_node_required');
+    expect(managedCodeForSshError(new ManagedSshError('node_incompatible'))).toBe('managed_node_incompatible');
+    expect(managedCodeForSshError(new ManagedSshError('node_runtime_invalid'))).toBe(
+      'managed_node_runtime_invalid'
+    );
     expect(managedCodeForSshError(new ManagedSshError('launch_timeout'))).toBe('managed_timeout');
     expect(managedCodeForSshError(new ManagedSshError('tunnel_timeout'))).toBe('managed_timeout');
     expect(managedCodeForSshError(new ManagedSshError('tunnel_failed'))).toBe('managed_tunnel_failed');
@@ -463,11 +466,11 @@ describe('managed SSH connections', () => {
       };
       const request = rig.manager.use(WORKSPACE_ID);
       await started.promise;
-      vi.advanceTimersByTime(WORKSPACE_IDLE_MS * 2);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(rig.manager.activeCount()).toBe(1);
       gate.resolve();
       expect((await request)?.status).toBe('active');
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
       rig.manager.noteFocus(WORKSPACE_ID);
       expect(vi.getTimerCount()).toBe(0);
     } finally {

@@ -41,7 +41,7 @@ describe('latexmk arguments', () => {
 
 describe('findExecutable', () => {
   it('resolves Windows TeX executables on a semicolon-separated PATH', async () => {
-    for (const name of ['latexmk', 'pdflatex', 'synctex', 'texcount']) {
+    for (const name of ['latexmk', 'pdflatex', 'synctex']) {
       const exe = path.join(tmp, name + '.exe');
       await fs.writeFile(exe, 'fixture', { mode: 0o755 });
       expect(await findExecutable(name, 'missing;' + tmp, 'win32')).toBe(exe);
