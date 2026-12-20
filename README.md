@@ -2,9 +2,7 @@
 
 # TeXPane
 
-[![CI](https://github.com/gengdy1545/texpane/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/gengdy1545/texpane/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/gengdy1545/texpane)](https://github.com/gengdy1545/texpane/releases/latest)
-[![Commit activity](https://img.shields.io/github/commit-activity/m/gengdy1545/texpane)](https://github.com/gengdy1545/texpane/commits/master)
 [![License](https://img.shields.io/github/license/gengdy1545/texpane)](LICENSE)
 
 Write LaTeX beside its PDF in **Orca**, **VS Code** or a **browser**. Build on the machine that holds your project, jump between source and output with SyncTeX, and keep reading the last successful PDF while you fix a build.
