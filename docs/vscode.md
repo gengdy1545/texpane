@@ -105,8 +105,6 @@ In a VS Code Remote SSH window, TeXPane runs in the normal workspace extension h
 - Project files, build output, settings and consent are accessed on the project host through the extension host. Settings and consent stay separate per workspace host and canonical project root.
 - Workspace Trust applies to the remote window. Compilation remains off until you enable it for that project.
 
-VS Code Remote SSH is independent of the Orca plugin and the standalone [browser workspace](browser-workspace.md).
-
 ## Coexistence with LaTeX Workshop
 
 TeXPane provides its own Activity Bar icon, native sidebar views and commands. It does not contribute a language, grammar, custom editor, keybinding or configuration default, and it does not change LaTeX Workshop settings. Commands are namespaced `texpane.*`, and the two extensions can stay installed together.
@@ -137,4 +135,4 @@ TeXPane follows the VS Code display language. English and Simplified Chinese are
 | A tool works in a terminal but not in VS Code | Check the PATH of the workspace host and, for Remote SSH, of the remote extension host. |
 | Builds run twice on save | Both TeXPane and LaTeX Workshop may be compiling on save. Disable automatic builds in one extension. |
 
-[Getting started](getting-started.md) · [User guide](user-guide.md) · [Configuration](configuration.md) · [Remote workspaces](remote-development.md) · [Browser workspace](browser-workspace.md) · [Architecture](architecture.md) · [Development](development.md) · [Security](../SECURITY.md)
+[Getting started](getting-started.md) · [User guide](user-guide.md) · [Configuration](configuration.md) · [Remote workspaces](remote-development.md) · [Architecture](architecture.md) · [Development](development.md) · [Security](../SECURITY.md)

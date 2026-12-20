@@ -5,35 +5,36 @@
 [![Latest release](https://img.shields.io/github/v/release/gengdy1545/texpane)](https://github.com/gengdy1545/texpane/releases/latest)
 [![License](https://img.shields.io/github/license/gengdy1545/texpane)](LICENSE)
 
-Write LaTeX beside its PDF in **Orca**, **VS Code** or a **browser**. Build on the machine that holds your project, jump between source and output with SyncTeX, and keep reading the last successful PDF while you fix a build.
+A lightweight LaTeX extension for **Orca** and **VS Code** with live PDF preview, two-way SyncTeX and remote development support.
 
-[Get started](docs/getting-started.md) · [Project settings](docs/configuration.md) · [Remote workspaces](docs/remote-development.md) · [Changes](CHANGELOG.md) · [Security](SECURITY.md)
+[Getting Started](docs/getting-started.md) · [Documentation](docs/user-guide.md) · [Releases](https://github.com/gengdy1545/texpane/releases)
 
 ![TeXPane in Orca with the example source and its compiled workflow diagram](plugin/screenshots/cover.png)
 
-## Choose where to edit
+## Features
 
-| Host | Package | Where the tools run |
+- **Live PDF preview** updates on save and keeps the last successful build visible if compilation fails.
+- **Two-way SyncTeX** finds the PDF position for a source line. Double-click the PDF to jump back, even across included files.
+- **Remote development** runs TeX where your files live through Orca managed SSH or VS Code Remote SSH.
+- **Project management** lets you switch projects, choose a main file and engine, and navigate the document outline.
+- **Word count** tracks English words and Chinese characters by file and section.
+- **Diagnostics** take you from a compiler message to the source line.
+
+## Installation
+
+| Editor | Install | Guide |
 | --- | --- | --- |
-| [Orca Desktop 1.4.313+](docs/getting-started.md#orca-desktop) | Orca ZIP or plugin folder | Local computer or [paired Linux workspace](docs/remote-development.md) with Node.js 22+ |
-| [VS Code 1.150+](docs/vscode.md) | VSIX | Local or Remote SSH extension host. VS Code supplies the runtime. |
-| [Browser](docs/browser-workspace.md) | Server ZIP | Project host with Node.js 22+. Use an SSH tunnel for remote access. |
+| Orca Desktop 1.4.313+ | [Orca Plugin Directory](https://orca.dev/plugins/gengdy1545/texpane) | [Orca guide](docs/user-guide.md) |
+| VS Code 1.150+ | [Install from VSIX](docs/vscode.md#install) | [VS Code guide](docs/vscode.md) |
 
-Find packages and checksums under [Releases](https://github.com/gengdy1545/texpane/releases). For a version still marked **Unreleased** in the [change log](CHANGELOG.md), [build from source](docs/getting-started.md#build-from-source) or use a verified candidate. The version tag contains the installable Orca plugin. Use the source link in the release notes for the full checkout.
+Install a TeX distribution with `latexmk`, SyncTeX and a LaTeX engine on the machine that holds your project. Enable compilation only for projects you trust.
 
-## Build your first PDF
+[Example Project](examples/texpane) · [Configuration](docs/configuration.md) · [Remote Development](docs/remote-development.md)
 
-1. Install a TeX distribution with `latexmk`, SyncTeX and pdfLaTeX on the project host. XeLaTeX and LuaLaTeX are also supported.
-2. Copy the whole [example project](examples/texpane), including its style file, sections and figures. Open the copy and select `main.tex`.
-3. Review the project, enable compilation and choose **Compile**. The example produces two pages. Double-click **Quick start** in the PDF to open the included section in the editor.
+## Development
 
-TeX can read files available to your account. **Enable compilation only for projects you trust.** Each host keeps [settings and build output](docs/configuration.md) outside the source tree by default.
+[Architecture](docs/architecture.md) · [Development & Testing](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
-## Explore the project
+---
 
-- [Orca user guide](docs/user-guide.md) covers project selection, the outline, bilingual counts and navigation.
-- [VS Code commands](docs/vscode.md#open-a-project-and-build) include project switching, preview and diagnostics.
-- [Browser setup](docs/browser-workspace.md#start-the-server) covers local launch, port forwarding and shutdown.
-- [Architecture](docs/architecture.md), [development and tests](docs/development.md) and [contributing](CONTRIBUTING.md) describe the shared engine and host adapters.
-
-[MIT license](LICENSE) · [Report a bug](https://github.com/gengdy1545/texpane/issues/new/choose) · [Report a vulnerability privately](SECURITY.md#reporting-a-vulnerability)
+[Report a bug](https://github.com/gengdy1545/texpane/issues/new/choose) · [Security](SECURITY.md)

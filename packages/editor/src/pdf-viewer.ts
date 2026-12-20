@@ -69,16 +69,7 @@ export interface PdfViewerCallbacks {
 }
 
 export interface PdfViewerOptions {
-  /** URL of a local PDF.js worker module. Defaults to the web app's /pdf.worker.min.mjs. */
-  workerSrc?: string;
-  /**
-   * URL prefix for PDF.js CMaps. Pass null to disable external CMaps (for example in an
-   * isolated plugin frame that cannot fetch extra assets). Defaults to /pdf-assets/cmaps/.
-   */
-  cMapUrl?: string | null;
-  /** URL prefix for PDF.js standard fonts. Pass null to disable. Defaults to /pdf-assets/standard_fonts/. */
-  standardFontDataUrl?: string | null;
-  /** Local data providers for hosts without URL-based fetch. */
+  /** Local PDF.js CMaps and fonts bundled by the host. */
   assets?: { CMapReaderFactory: object; StandardFontDataFactory: object };
   /**
    * How long the SyncTeX target marker stays visible after scrollToLocation, in milliseconds.
@@ -113,8 +104,6 @@ interface OpenContext {
   anchor: ViewportAnchor | null;
 }
 
-const DEFAULT_CMAP_URL = '/pdf-assets/cmaps/';
-const DEFAULT_STANDARD_FONT_DATA_URL = '/pdf-assets/standard_fonts/';
 const DEFAULT_HIGHLIGHT_DURATION_MS = 3200;
 const MAX_CACHED_TEXT_PAGES = 4;
 const MAX_TEXT_ITEMS_PER_PAGE = 12_000;
@@ -129,8 +118,6 @@ export class PdfViewer {
   private readonly container: HTMLElement;
   private readonly callbacks: PdfViewerCallbacks;
   private readonly assets: PdfViewerOptions['assets'];
-  private readonly cMapUrl: string | null;
-  private readonly standardFontDataUrl: string | null;
   private readonly highlightDurationMs: number;
   private readonly text: PdfViewerText;
   private doc: PDFDocumentProxy | null = null;
@@ -140,8 +127,6 @@ export class PdfViewer {
   private entries: PageEntry[] = [];
   private readonly renderedEntries = new Set<PageEntry>();
   private renderTasks = new Set<RenderTask>();
-  private currentUrl: string | null = null;
-  private currentBytes: Uint8Array | null = null;
   private zoom = 1;
   private zoomMode: 'fit' | 'custom' = 'fit';
   private loading = false;
@@ -172,15 +157,7 @@ export class PdfViewer {
   private readonly textBoxCache = new Map<PageEntry, Promise<TextBox[] | null>>();
 
   constructor(container: HTMLElement, callbacks: PdfViewerCallbacks, options: PdfViewerOptions = {}) {
-    if (options.workerSrc !== undefined) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = options.workerSrc;
-    } else if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
-    }
     this.assets = options.assets;
-    this.cMapUrl = options.cMapUrl === undefined ? DEFAULT_CMAP_URL : options.cMapUrl;
-    this.standardFontDataUrl =
-      options.standardFontDataUrl === undefined ? DEFAULT_STANDARD_FONT_DATA_URL : options.standardFontDataUrl;
     const highlightDurationMs = Number(options.highlightDurationMs);
     this.highlightDurationMs =
       options.highlightDurationMs !== undefined && Number.isFinite(highlightDurationMs) && highlightDurationMs >= 0
@@ -549,47 +526,7 @@ export class PdfViewer {
     scheduler?.cancel();
   }
 
-  /** Loads a PDF URL. Preserves zoom and relative scroll position unless preserved=false. */
-  async load(url: string, preserve = true): Promise<void> {
-    const gen = ++this.generation;
-    this.invalidateReadingPosition();
-    const context = this.captureContext(preserve);
-    this.cancelZoomGesture();
-    this.currentUrl = url;
-    this.currentBytes = null;
-    this.loading = true;
-    this.error = null;
-    this.cancelAcquisition();
-    this.cancelRenders();
-    this.emit();
-    try {
-      const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
-      if (gen !== this.generation) return;
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = new Uint8Array(await res.arrayBuffer());
-      if (gen !== this.generation) return;
-      // These bytes are not kept for reload, so PDF.js may take ownership without another copy.
-      await this.openDocument(data, gen, context, false);
-    } catch (err) {
-      if (gen !== this.generation) return;
-      if (err instanceof Error && /cancelled|canceled/i.test(err.name + err.message)) return;
-      this.error = this.text.loadFailed(err instanceof Error ? err.message : String(err));
-      this.doc = null;
-      this.clearEntries();
-    } finally {
-      if (gen === this.generation) {
-        this.loading = false;
-        this.renderPlaceholder();
-        this.emit();
-      }
-    }
-  }
-
-  /**
-   * Loads PDF bytes already obtained by the caller (for example via bounded chunk requests in
-   * the Orca plugin frame). The bytes are kept for refresh/reload. Preserves zoom and relative
-   * scroll position unless preserved=false.
-   */
+  /** Takes ownership of the completed host buffer. Refresh requests fresh bytes from the host. */
   async loadBytes(data: Uint8Array, preserve: boolean | PdfViewport = true): Promise<void> {
     const gen = ++this.generation;
     this.invalidateReadingPosition();
@@ -605,16 +542,13 @@ export class PdfViewer {
             scrollLeft: preserve.scrollLeft
           };
     this.cancelZoomGesture();
-    this.currentUrl = null;
-    this.currentBytes = data;
     this.loading = true;
     this.error = null;
     this.cancelAcquisition();
     this.cancelRenders();
     this.emit();
     try {
-      // The bytes are kept for refresh/reload, so PDF.js gets its own copy before transfer.
-      await this.openDocument(data, gen, context, true);
+      await this.openDocument(data, gen, context);
     } catch (err) {
       if (gen !== this.generation) return;
       if (err instanceof Error && /cancelled|canceled/i.test(err.name + err.message)) return;
@@ -630,32 +564,19 @@ export class PdfViewer {
     }
   }
 
-  private async openDocument(
-    data: Uint8Array,
-    gen: number,
-    context: OpenContext,
-    copyData: boolean
-  ): Promise<void> {
+  private async openDocument(data: Uint8Array, gen: number, context: OpenContext): Promise<void> {
     const oldDoc = this.doc;
     this.doc = null;
     this.cancelAcquisition();
     if (oldDoc) {
       oldDoc.destroy().catch(() => undefined);
     }
-    // PDF.js transfers the buffer to its worker. Copy only when the caller retains the bytes.
     const params: Parameters<typeof pdfjsLib.getDocument>[0] = {
-      data: copyData ? data.slice() : data,
+      data,
       isEvalSupported: false,
       ...this.assets,
       useSystemFonts: true
     };
-    if (this.cMapUrl) {
-      params.cMapUrl = this.cMapUrl;
-      params.cMapPacked = true;
-    }
-    if (this.standardFontDataUrl) {
-      params.standardFontDataUrl = this.standardFontDataUrl;
-    }
     const task = pdfjsLib.getDocument(params);
     this.loadingTask = task;
     const doc = await task.promise;
@@ -1037,16 +958,6 @@ export class PdfViewer {
     this.emit();
   }
 
-  refresh(): void {
-    if (this.currentUrl) void this.load(this.currentUrl, true);
-    else if (this.currentBytes) void this.loadBytes(this.currentBytes, true);
-  }
-
-  async reload(): Promise<void> {
-    if (this.currentUrl) await this.load(this.currentUrl, true);
-    else if (this.currentBytes) await this.loadBytes(this.currentBytes, true);
-  }
-
   scrollToLocation(page: number, x: number, y: number, width: number, height: number): void {
     this.invalidateReadingPosition();
     if (this.entries.length === 0) return;
@@ -1256,8 +1167,6 @@ export class PdfViewer {
     if (this.loadingTask) this.loadingTask.destroy().catch(() => undefined);
     this.doc = null;
     this.loadingTask = null;
-    this.currentBytes = null;
-    this.currentUrl = null;
     this.clearEntries();
     this.placeholder.remove();
   }

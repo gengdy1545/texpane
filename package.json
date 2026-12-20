@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "LaTeX editing, compilation and PDF preview for Orca, VS Code and the browser, locally or on a remote project host.",
+  "description": "LaTeX editing, compilation and PDF preview for Orca and VS Code, locally or on a remote project host.",
   "workspaces": [
     "packages/*"
   ],
@@ -11,9 +11,6 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "npm run dev:web",
-    "dev:web": "node scripts/watch-web.mjs",
-    "start": "node dist/server/texpane-server.mjs",
     "build": "node scripts/build.mjs",
     "build:vscode": "node scripts/build-vscode.mjs",
     "plugin:package": "node scripts/package-plugin.mjs",
@@ -39,7 +36,7 @@
     "bench:pdf": "node scripts/test-browser.mjs --benchmark",
     "verify": "npm run check && npm run build && npm test && npm run plugin:package && npm run test:orca",
     "release:package": "npm run plugin:stage && node scripts/prepare-release.mjs",
-    "release:verify": "node scripts/check-release.mjs && node scripts/validate-plugin.mjs --staged && node scripts/check-server-package.mjs && npm run check:vscode",
+    "release:verify": "node scripts/check-release.mjs && node scripts/validate-plugin.mjs --staged && npm run check:vscode",
     "release:check": "npm run check && npm run build && TEXPANE_REQUIRE_TEX=1 npm test && npm run release:package && npm run release:verify && npm run test:orca && node benchmarks/project.mjs --check && npm run test:e2e"
   },
   "devDependencies": {

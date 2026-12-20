@@ -5,18 +5,18 @@
 #   sh -c '<launcher source>' texpane-remote \
 #     <workspace> <payload-sha256> <payload-length> [node-path] [startup-timeout-seconds]
 #
-# The server runs in workspace mode; Orca owns workspace selection and TeXPane follows it.
+# Orca selects the workspace. The service discovers projects within that root.
 #
 # stdin:
 #   17 bytes: 16 lowercase hex payload byte length + LF
 #   65 bytes: 64 lowercase hex payload SHA-256 + LF
-#   <payload-length> raw payload bytes (standalone server bundle)
+#   <payload-length> raw payload bytes (workspace service bundle)
 #   then held open by the SSH client; EOF requests shutdown.
 #
 # stdout:
-#   exactly one line: standalone server --json startup JSON. Private; contains the token.
+#   exactly one line: workspace service startup JSON. Private; contains the token.
 # stderr:
-#   "texpane-remote: error: <code>: <message>" without token or launch URL.
+#   "texpane-remote: error: <code>: <message>" without credentials.
 #
 # Exit status: 0 clean EOF shutdown; 2 invalid args/header/project; 3 payload/runtime;
 #              4 Node missing; 5 startup failure/timeout; 6 server exited;
@@ -581,7 +581,7 @@ fi
 
 (
   cd "$RUNTIME" 2>/dev/null || exit 1
-  exec "$node_bin" "$payload_file" --project "$project" --workspace --state-dir "$state_dir" --port 0 --json
+  exec "$node_bin" "$payload_file" "$project" "$state_dir"
 ) < /dev/null > "$startup_fifo" 2>/dev/null 3<&- &
 SERVER_PID=$!
 

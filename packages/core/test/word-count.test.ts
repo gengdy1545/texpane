@@ -106,8 +106,7 @@ describe('saved-source word counts', () => {
       engine: state.config.engine,
       builtAt: Date.now(),
       hasSynctex: false,
-      stale: false,
-      url: ''
+      stale: false
     };
     const getState = vi.spyOn(session, 'getState').mockReturnValue(state);
     try {

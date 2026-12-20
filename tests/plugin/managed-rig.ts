@@ -381,7 +381,6 @@ export function createSpawner(handler: (call: SpawnCall, index: number) => void)
 export function launchLine(root: string, port: number, overrides: Record<string, unknown> = {}): string {
   return `${JSON.stringify({
     url: `http://127.0.0.1:${port}/`,
-    launchUrl: `http://127.0.0.1:${port}/#token=${TOKEN}`,
     token: TOKEN,
     port,
     host: '127.0.0.1',

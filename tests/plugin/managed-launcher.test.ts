@@ -373,11 +373,10 @@ function processArgsFor(marker: string): string[] {
     .filter(line => line.includes(marker));
 }
 
-const FAKE_STARTUP_JSON = `{"url":"http://127.0.0.1:43127/","launchUrl":"http://127.0.0.1:43127/#token=fake-token-123456","token":"fake-token-123456","port":43127,"host":"127.0.0.1","projectRoot":"/fake/project","stateDir":"/fake/state","version":"${TEXPANE_VERSION}"}`;
+const FAKE_STARTUP_JSON = `{"url":"http://127.0.0.1:43127/","token":"fake-token-123456","port":43127,"host":"127.0.0.1","projectRoot":"/fake/project","stateDir":"/fake/state","version":"${TEXPANE_VERSION}"}`;
 
 interface StartupData {
   url: string;
-  launchUrl: string;
   token: string;
   port: number;
   host: string;
@@ -390,19 +389,13 @@ function parseStartupLine(line: string): StartupData {
   const parsed = JSON.parse(line) as Record<string, unknown>;
   expect(parsed.host).toBe('127.0.0.1');
   expect(typeof parsed.url).toBe('string');
-  expect(typeof parsed.launchUrl).toBe('string');
+  expect(parsed).not.toHaveProperty('launchUrl');
   expect(typeof parsed.token).toBe('string');
   expect(typeof parsed.port).toBe('number');
   expect(typeof parsed.projectRoot).toBe('string');
   expect(typeof parsed.stateDir).toBe('string');
   expect(typeof parsed.version).toBe('string');
-  const launch = new URL(parsed.launchUrl as string);
-  expect(launch.origin).toBe(`http://127.0.0.1:${String(parsed.port)}`);
-  expect(`${launch.origin}${launch.pathname}${launch.search}`).toBe(parsed.url);
-  expect(launch.hash.startsWith('#token=')).toBe(true);
-  const fragment = new URLSearchParams(launch.hash.slice('#'.length));
-  expect([...fragment.keys()]).toEqual(['token']);
-  expect(fragment.get('token')).toBe(parsed.token);
+  expect(parsed.url).toBe(`http://127.0.0.1:${String(parsed.port)}/`);
   return parsed as unknown as StartupData;
 }
 
@@ -831,7 +824,7 @@ describe('managed remote launcher runtime', () => {
   const runtimes = process.env.TEXPANE_TEST_SERVER_NODE
     ? [process.execPath, process.env.TEXPANE_TEST_SERVER_NODE]
     : [process.execPath];
-  it.each(runtimes)('starts the verified standalone server with %s and cleans up on stdin EOF', async nodePath => {
+  it.each(runtimes)('starts the verified workspace service with %s and cleans up on stdin EOF', async nodePath => {
     const box = await sandbox();
     await fs.writeFile(
       path.join(box.project, 'main.tex'),
@@ -874,16 +867,13 @@ describe('managed remote launcher runtime', () => {
     for (const { file, content } of runtimeFiles) {
       expect(file).not.toContain(startup.token);
       expect(content.toString('utf8')).not.toContain(startup.token);
-      expect(content.toString('utf8')).not.toContain(startup.launchUrl);
     }
     const serverLines = processArgsFor(runtimeDir);
     expect(serverLines.length).toBeGreaterThan(0);
     for (const serverLine of serverLines) {
       expect(serverLine).not.toContain(startup.token);
-      expect(serverLine).not.toContain(startup.launchUrl);
     }
-    expect(serverLines.some(serverLine => serverLine.includes('--workspace'))).toBe(true);
-    expect(serverLines.some(serverLine => serverLine.includes('--port 0 --json'))).toBe(true);
+    expect(serverLines.some(line => line.includes(payloadFile) && line.includes(startup.stateDir))).toBe(true);
 
     const health = await fetch(`${startup.url}api/health`, { signal: AbortSignal.timeout(5000) });
     expect(health.ok).toBe(true);
@@ -1031,19 +1021,10 @@ describe('managed remote launcher runtime', () => {
     const line = await launcher.nextLine();
     expect(parseStartupLine(line).token).toBe('fake-token-123456');
     const args = (await fs.readFile(path.join(box.root, 'args.txt'), 'utf8')).split('\n').slice(0, -1);
-    expect(args).toHaveLength(9);
+    expect(args).toHaveLength(3);
     const runtimeDir = path.dirname(args[0]);
     expect(path.basename(runtimeDir)).toMatch(/^texpane-remote\./);
-    expect(args.slice(1)).toEqual([
-      '--project',
-      hostileProject,
-      '--workspace',
-      '--state-dir',
-      path.join(runtimeDir, 'state'),
-      '--port',
-      '0',
-      '--json'
-    ]);
+    expect(args.slice(1)).toEqual([hostileProject, path.join(runtimeDir, 'state')]);
     expect((await fs.readFile(path.join(box.root, 'cwd.txt'), 'utf8')).trim()).toBe(runtimeDir);
     expect((await fs.readFile(path.join(box.root, 'node-options.txt'), 'utf8')).trim()).toBe('__UNSET__');
     expect((await fs.readFile(path.join(box.root, 'node-path.txt'), 'utf8')).trim()).toBe('__UNSET__');

@@ -22,7 +22,6 @@ Get the package and `SHA256SUMS` from the same [release](https://github.com/geng
 | --- | --- |
 | [Orca Desktop](#orca-desktop) | `texpane-0.2.0-orca.zip` |
 | [VS Code](#vs-code) | `texpane-0.2.0.vsix` |
-| [Browser](#browser-workspace) | `texpane-0.2.0-server.zip` |
 
 In the download folder, set `file` to your package name. Continue only if the result says **OK**.
 
@@ -50,12 +49,6 @@ For a [paired Linux worktree](remote-development.md), configure OpenSSH on the d
 2. Open the trusted example folder and `main.tex`. Choose **TeXPane** in the Activity Bar, check the root and select **Enable Compilation**.
 3. Save and click **Open Preview** above the source, then **Compile** above the PDF. Use **Locate in PDF** above the source and double-click PDF text to return.
 
-## Browser workspace
-
-On the project host, install Node.js 22+ and [start the standalone server](browser-workspace.md#start-the-server) with the absolute project path. Open the printed launch URL privately. For remote access, [forward the loopback port](browser-workspace.md#use-from-another-computer-over-ssh) first.
-
-In **Build settings**, choose the main document and engine. Turn on **Enable compilation** for the trusted example. Save and click **Compile**.
-
 ## If the preview is empty
 
 | Symptom | Next step |
@@ -74,6 +67,5 @@ Use the full source checkout, Node.js 24+, npm, `zip` and `unzip`. Run `npm ci -
 | --- | --- |
 | `npm run plugin:stage` | Install `dist/orca-plugin` as a folder in Orca. |
 | `npm run package:vscode` | Install the VSIX under `dist/release/`. |
-| `npm run build` | Run `npm start -- --project /absolute/path/to/project --port 43127`. |
 
 For the complete local test and packaging sequence see [Development](development.md).

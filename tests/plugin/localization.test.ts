@@ -3,7 +3,6 @@ import { translator } from '../../packages/editor/src/localization.js';
 import { resolveUiLocale } from '../../packages/editor/src/locale.js';
 import { zhCN as editor } from '../../plugin/src/editor/zh-CN.js';
 import { CHINESE_MESSAGES, ENGLISH_MESSAGES, panelMessages } from '../../plugin/src/panel-messages.js';
-import { zhCN as web } from '../../packages/web/src/zh-CN.js';
 
 describe('UI language', () => {
   it('uses Simplified Chinese only for supported locale tags', () => {
@@ -22,12 +21,9 @@ describe('UI language', () => {
     expect(translator(messages, true)('Line {0} in {1}', 7, file)).toBe('a$&{0}.tex 第 7 行');
   });
 
-  it.each([
-    ['editor', editor],
-    ['web', web]
-  ] as const)('keeps all %s message arguments', (_, dictionary) => {
+  it('keeps all editor message arguments', () => {
     const placeholders = (s: string) => (s.match(/\{\d+\}/g) ?? []).sort();
-    for (const [english, translated] of Object.entries(dictionary)) {
+    for (const [english, translated] of Object.entries(editor)) {
       expect(translated.trim(), english).not.toBe('');
       expect(placeholders(translated), english).toEqual(placeholders(english));
     }

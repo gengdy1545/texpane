@@ -43,7 +43,6 @@ jobs:
           test -n "$CANDIDATE_NAME" && test -n "$METADATA_CHECKSUM"
           gh run download "$GITHUB_RUN_ID" -n "$CANDIDATE_NAME"
           zip="texpane-${TAG#v}-orca.zip"
-          server_zip="texpane-${TAG#v}-server.zip"
           vsix="texpane-${TAG#v}.vsix"
           test "$(sha256sum SHA256SUMS NOTES.md | sha256sum | cut -d' ' -f1)" = "$METADATA_CHECKSUM"
           sha256sum -c SHA256SUMS
@@ -63,4 +62,4 @@ jobs:
           git -C plugin tag -a "$TAG" -m "TeXPane $TAG from $GITHUB_SHA"
           git -C plugin -c 'credential.helper=!gh auth git-credential' push \
             "https://github.com/$GH_REPO.git" "refs/tags/$TAG"
-          gh release create "$TAG" "$zip" "$server_zip" "$vsix" SHA256SUMS --verify-tag --title "TeXPane $TAG" --notes-file NOTES.md
+          gh release create "$TAG" "$zip" "$vsix" SHA256SUMS --verify-tag --title "TeXPane $TAG" --notes-file NOTES.md

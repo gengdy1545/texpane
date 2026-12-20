@@ -1,6 +1,6 @@
 # Using TeXPane
 
-This guide covers the TeXPane panel and editor in Orca. For VS Code commands see [VS Code](vscode.md). For the standalone browser workspace see [Browser workspace](browser-workspace.md).
+This guide covers the TeXPane panel and editor in Orca. For VS Code commands see [VS Code](vscode.md).
 
 ## Choose a project
 
@@ -54,4 +54,4 @@ For a paired Orca Linux worktree, open the remote workspace and open the TeXPane
 
 Compilation is disabled for each remote project until you enable it separately for a trusted project. Disconnecting or losing the SSH session stops the temporary service and removes its ephemeral state. Reconnecting starts fresh state and rediscovers projects. See [remote workspaces](remote-development.md) for prerequisites, connection steps, recovery, limits and security.
 
-Orca remote workspaces use only managed SSH. For browser editing on a project host see [browser workspace](browser-workspace.md). Review [security](../SECURITY.md) for the trust model.
+Review [security](../SECURITY.md) for the trust model.

@@ -55,13 +55,13 @@ The client writes the framed launch input to stdin in order.
 
 The launcher reads exact byte counts with bounded `dd` loops, writes the payload into a fresh private runtime directory, verifies the SHA-256 before `chmod 400`, and never executes an unverified payload. Remaining stdin is drained until EOF.
 
-SSH stdout carries exactly one line, the server `--json` startup object. This is the private token channel. The transport parses the line with its existing startup validator and keeps the token in memory only. The token is never placed in arguments, environment variables, logs, regular files or stderr.
+SSH stdout carries exactly one line, the JSON startup object for the workspace service. This is the private token channel. The transport parses the line with its existing startup validator and keeps the token in memory only. The token is never placed in arguments, environment variables, logs, regular files or stderr.
 
 The server runs as follows.
 
 ```sh
 node <runtime>/texpane-server.mjs \
-  --project '<workspace>' --workspace --state-dir '<runtime>/state' --port 0 --json
+  '<workspace>' '<runtime>/state'
 ```
 
 The private runtime directory is the working directory, and `NODE_OPTIONS` and `NODE_PATH` are unset. `stderr` from the launcher and server carries diagnostics only. The launcher prefixes its own failures with `texpane-remote: error: <code>: <message>`.
@@ -89,7 +89,7 @@ The private runtime directory is the working directory, and `NODE_OPTIONS` and `
 
 ## Node.js handling
 
-An explicit preverified Node.js 22+ `node-path` takes precedence and disables fallback. Otherwise the launcher tries the SSH session's `PATH`, then Orca's pinned runtime via `verify_orca_node()`. Failed verification stops the launch. When no pinned runtime is present, the launcher checks user-owned installations under `~/.local` and `~/.nvm` without sourcing profiles. It checks each path component for symlinks, ownership and write permissions before invoking `--version`. The launcher never installs software or changes user configuration. See [remote workspaces](../../docs/remote-development.md) for prerequisites, supported hosts and user-facing troubleshooting. The standalone server and [browser workspace](../../docs/browser-workspace.md) are a separate distribution that does not use this launcher.
+An explicit preverified Node.js 22+ `node-path` takes precedence and disables fallback. Otherwise the launcher tries the SSH session's `PATH`, then Orca's pinned runtime via `verify_orca_node()`. Failed verification stops the launch. When no pinned runtime is present, the launcher checks user-owned installations under `~/.local` and `~/.nvm` without sourcing profiles. It checks each path component for symlinks, ownership and write permissions before invoking `--version`. The launcher never installs software or changes user configuration. See [remote workspaces](../../docs/remote-development.md) for prerequisites, supported hosts and user-facing troubleshooting.
 
 The pinned Orca runtime may have group-writable subdirectories when `~/.orca-remote` belongs to the SSH user and has mode `0700`. The check still rejects group write access to the home directory, the Orca root and the executable. It rejects world write access and symlinks throughout. The pinned size and SHA-256 checks always apply. This exception does not extend to user installations under `~/.local` or `~/.nvm`.
 
@@ -99,4 +99,4 @@ The pinned Orca runtime may have group-writable subdirectories when `~/.orca-rem
 npx vitest run tests/plugin/managed-launcher.test.ts
 ```
 
-The tests build the standalone server from current sources in disposable temporary directories and run the launcher against disposable fake or real Node.js executables. They do not read release archives or `dist/`, and they do not touch real projects, user configuration or global installations.
+The tests build the managed workspace service from current sources in disposable temporary directories and run the launcher against disposable fake or real Node.js executables. They do not read release archives or `dist/`, and they do not touch real projects, user configuration or global installations.

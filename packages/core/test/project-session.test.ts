@@ -1,4 +1,3 @@
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -205,110 +204,6 @@ describe('ProjectSession', () => {
     }
   });
 
-  it('saves with hash check and rejects stale overwrites without losing disk content', async () => {
-    const session = await openSession();
-    try {
-      await session.updateConfig({ trusted: true, compileMode: 'manual' });
-      const file = await session.readFile('sections/a.tex');
-      const saved = await session.saveFile('sections/a.tex', '\\section{Part A}\nEdited.\n', file.hash);
-      expect(saved.content).toContain('Edited.');
-      // External edit on disk.
-      await writeText(root, 'sections/a.tex', '\\section{Part A}\nAgent edit.\n');
-      await expect(session.saveFile('sections/a.tex', 'editor text', saved.hash)).rejects.toMatchObject({
-        code: 'conflict'
-      });
-      expect(await fs.readFile(path.join(root, 'sections/a.tex'), 'utf8')).toContain('Agent edit.');
-      const fresh = await session.readFile('sections/a.tex');
-      expect(fresh.content).toContain('Agent edit.');
-      await expect(session.saveFile('../outside.tex', 'x')).rejects.toMatchObject({ code: 'invalid_path' });
-      await expect(session.readFile('private/x.tex')).rejects.toMatchObject({ code: 'forbidden_path' });
-    } finally {
-      await session.close();
-    }
-  });
-
-  it('preserves an external replacement while a save is staged', async () => {
-    const session = await openSession();
-    const chmod = fs.chmod;
-    const stage = vi.spyOn(fs, 'chmod').mockImplementationOnce(async (tmpFile, mode) => {
-      await chmod(tmpFile, mode);
-      await writeText(root, 'external.tmp', 'new external version');
-      await fs.rename(path.join(root, 'external.tmp'), path.join(root, 'main.tex'));
-    });
-    try {
-      const file = await session.readFile('main.tex');
-      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
-        code: 'conflict',
-        currentContent: 'new external version'
-      });
-      expect((await session.readFile(file.path)).content).toBe('new external version');
-      expect((await fs.readdir(root)).filter(name => name.includes('.texpane-'))).toEqual([]);
-    } finally {
-      stage.mockRestore();
-      await session.close();
-    }
-  });
-
-  it('recovers the actual file displaced after the final content check', async () => {
-    const session = await openSession();
-    const rename = fsSync.renameSync;
-    const commit = vi.spyOn(fsSync, 'renameSync').mockImplementationOnce((from, to) => {
-      const replacement = path.join(root, 'replacement.tmp');
-      fsSync.writeFileSync(replacement, 'external at commit');
-      rename(replacement, from);
-      rename(from, to);
-    });
-    try {
-      const file = await session.readFile('main.tex');
-      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
-        code: 'conflict',
-        currentContent: 'external at commit'
-      });
-      expect((await session.readFile(file.path)).content).toBe('external at commit');
-      expect((await fs.readdir(root)).filter(name => name.includes('.texpane-'))).toEqual([]);
-    } finally {
-      commit.mockRestore();
-      await session.close();
-    }
-  });
-
-  it('never overwrites a new file created during replacement and keeps the displaced original', async () => {
-    const session = await openSession();
-    const rename = fsSync.renameSync;
-    const commit = vi.spyOn(fsSync, 'renameSync').mockImplementationOnce((from, to) => {
-      rename(from, to);
-      fsSync.writeFileSync(from, 'other writer');
-    });
-    try {
-      const file = await session.readFile('main.tex');
-      await expect(session.saveFile(file.path, 'editor version', file.hash)).rejects.toMatchObject({
-        code: 'conflict_busy'
-      });
-      expect((await session.readFile(file.path)).content).toBe('other writer');
-      const recovery = (await fs.readdir(root)).filter(name => name.endsWith('.tmp.previous'));
-      expect(recovery).toHaveLength(1);
-      expect(await fs.readFile(path.join(root, recovery[0]!), 'utf8')).toBe(file.content);
-    } finally {
-      commit.mockRestore();
-      await session.close();
-    }
-  });
-
-  it('saves without hard-link support while still refusing to replace an existing file', async () => {
-    const session = await openSession();
-    const links = vi.spyOn(fsSync, 'linkSync').mockImplementation(() => {
-      throw Object.assign(new Error('links unavailable'), { code: 'ENOTSUP' });
-    });
-    try {
-      const file = await session.readFile('main.tex');
-      await session.saveFile(file.path, 'updated', file.hash);
-      expect((await session.readFile(file.path)).content).toBe('updated');
-    } finally {
-      links.mockRestore();
-      await session.close();
-    }
-  });
-
   it('merges independent updates across sessions without restoring revoked consent', async () => {
     const first = await openSession();
     await first.updateConfig({ trusted: true });
@@ -351,7 +246,8 @@ describe('ProjectSession', () => {
       session.enqueueCompile('manual');
       await waitFor(async () => (await calls()).includes('SLEEP_START'), 3000);
       session.enqueueCompile('manual');
-      await session.saveFile('main.tex', '% temporarily empty');
+      await writeText(root, 'main.tex', '% temporarily empty');
+      await session.refreshDerived();
       expect(session.getState().compile).toMatchObject({ running: true, queued: false, status: 'running' });
       session.stopCompile();
       await session.whenIdle();
@@ -361,38 +257,20 @@ describe('ProjectSession', () => {
     }
   });
 
-  it('allows only one concurrent save based on the same disk hash', async () => {
-    const session = await openSession();
-    try {
-      const file = await session.readFile('sections/a.tex');
-      const results = await Promise.allSettled([
-        session.saveFile(file.path, 'first', file.hash),
-        session.saveFile('./' + file.path, 'second', file.hash)
-      ]);
-      expect(results[0]).toMatchObject({ status: 'fulfilled' });
-      expect(results[1]).toMatchObject({ status: 'rejected', reason: { code: 'conflict' } });
-      expect((await session.readFile(file.path)).content).toBe('first');
-    } finally {
-      await session.close();
-    }
-  });
-
-  it('compile-on-save compiles edits and automatic mode compiles after save', async () => {
-    const session = await openSession();
+  it('observes host saves without replacing a concurrent edit or compiling in manual mode', async () => {
+    const session = await openSession({ watch: true });
     try {
       await session.updateConfig({ trusted: true, compileMode: 'on-save' });
-      const file = await session.readFile('sections/a.tex');
-      await session.saveFile('sections/a.tex', '\\section{Part A}\nChanged one.\n', file.hash);
-      expect(session.getState().compile.running || session.getState().compile.queued).toBe(true);
-      await session.whenIdle();
-      expect(session.getState().compile.status).toBe('success');
-      const before = (await calls()).filter(l => l.startsWith('CALL ')).length;
+      const source = 'sections/a.tex';
+      await writeText(root, source, 'Saved in editor');
+      await waitFor(() => session.getState().compile.status === 'success', 5000);
+      const runs = session.getState().compile.runCount;
       await session.updateConfig({ compileMode: 'manual' });
-      const f2 = await session.readFile('sections/a.tex');
-      await session.saveFile('sections/a.tex', '\\section{Part A}\nChanged two.\n', f2.hash);
-      await sleep(150);
-      expect(session.getState().compile.running).toBe(false);
-      expect((await calls()).filter(l => l.startsWith('CALL ')).length).toBe(before);
+      await writeText(root, source, 'External edit');
+      await session.refreshDerived();
+      await sleep(300);
+      expect((await session.readFile(source)).content).toBe('External edit');
+      expect(session.getState().compile.runCount).toBe(runs);
     } finally {
       await session.close();
     }
@@ -647,8 +525,7 @@ describe('ProjectSession state dir containment and races', () => {
     try {
       await session.updateConfig({ trusted: true, compileMode: 'on-save' });
       session.enqueueCompile('panel');
-      const file = await session.readFile('sections/a.tex');
-      await session.saveFile(file.path, 'new contents', file.hash);
+      session.enqueueCompile('external');
       expect(session.getState().compile.queued).toBe(true);
       await session.updateConfig({ compileMode: 'manual' });
       expect(session.getState().compile.queued).toBe(false);

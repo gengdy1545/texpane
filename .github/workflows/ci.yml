@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Run the packaged server under the minimum major as well as the build runtime.
+      # Run the managed SSH service under the minimum major as well as the build runtime.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
@@ -161,7 +161,11 @@ jobs:
         if: inputs.retain_candidate
         with:
           name: ${{ steps.candidate.outputs.candidate_name }}
-          path: dist/release/
+          path: |
+            dist/release/*-orca.zip
+            dist/release/*.vsix
+            dist/release/SHA256SUMS
+            dist/release/NOTES.md
           if-no-files-found: error
           retention-days: 14
       - name: Keep browser screenshots on failure

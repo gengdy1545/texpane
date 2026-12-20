@@ -106,7 +106,6 @@ class FakeChild extends EventEmitter {
 function launchData(overrides: Record<string, unknown> = {}, port = PORT): Record<string, unknown> {
   return {
     url: `http://127.0.0.1:${port}/`,
-    launchUrl: `http://127.0.0.1:${port}/#token=${TOKEN}`,
     token: TOKEN,
     port,
     host: '127.0.0.1',

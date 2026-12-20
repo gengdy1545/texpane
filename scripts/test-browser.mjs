@@ -8,7 +8,6 @@ const flows =
   process.argv[2] === '--benchmark'
     ? [['benchmarks/pdf.py', ...process.argv.slice(3)]]
     : [
-        ['tests/browser/browser_flow.py'],
         ['tests/browser/orca_flow.py'],
         ['tests/browser/remote_flow.py'],
         ['tests/browser/long_pdf.py'],

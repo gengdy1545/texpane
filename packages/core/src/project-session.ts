@@ -1,5 +1,4 @@
 import { version as TEXPANE_VERSION } from '../package.json';
-import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -12,8 +11,7 @@ import {
   type ProjectConfigStore
 } from './config-store.js';
 import { buildLatexmkArgs, findExecutable, runLatexmkCompile } from './compile.js';
-import { commitSource } from './save-source.js';
-import { ConflictError, ProjectError } from './errors.js';
+import { ProjectError } from './errors.js';
 import {
   ALLOWED_SOURCE_EXTENSIONS,
   PathError,
@@ -70,7 +68,7 @@ export const REMOTE_PROTOCOL_VERSION = 2;
 export { MAX_REVISION_RANGE_BYTES } from './revision-store.js';
 const MAX_EDITABLE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_DEBOUNCE_MS = 400;
-const AUTOMATIC_COMPILES = new Set(['external', 'save', 'config']);
+const AUTOMATIC_COMPILES = new Set(['external', 'config']);
 
 export interface ProjectSessionOptions {
   /** Project root directory (trusted only after explicit opt-in). */
@@ -163,7 +161,6 @@ export class ProjectSession {
   private queuedReason: string | null = null;
   private externalCompileTimer: NodeJS.Timeout | null = null;
   private refreshTimer: NodeJS.Timeout | null = null;
-  private saveChain: Promise<void> = Promise.resolve();
   private configChain: Promise<void> = Promise.resolve();
   private refreshChain: Promise<void> = Promise.resolve();
   private idleWaiters: Array<() => void> = [];
@@ -172,7 +169,6 @@ export class ProjectSession {
   private changeCounter = 0;
   private readonly changeVersions = new Map<string, number>();
   private readonly pendingChanges = new Map<string, { version: number; buffer?: Buffer }>();
-  private readonly inFlightSaves = new Map<string, number>();
 
   private constructor(
     options: ProjectSessionOptions,
@@ -416,13 +412,10 @@ export class ProjectSession {
         const readVersion = readVersions.get(rel);
         if (readVersion !== undefined && pending.version <= readVersion) {
           this.pendingChanges.delete(rel);
-          this.updateDirty(rel);
+          this.index.clearDirty(rel);
         }
       }
-      const keepDirty = new Set<string>();
-      for (const rel of this.pendingChanges.keys()) keepDirty.add(rel);
-      for (const rel of this.inFlightSaves.keys()) keepDirty.add(rel);
-      this.index.reset(entries, keepDirty);
+      this.index.reset(entries, new Set(this.pendingChanges.keys()));
       for (const rel of [...this.changeVersions.keys()]) {
         if (!entries.has(rel) && !this.pendingChanges.has(rel)) this.changeVersions.delete(rel);
       }
@@ -445,7 +438,6 @@ export class ProjectSession {
     if (!this.isInNestedProject(pinned)) {
       try {
         const resolved = await resolveAllowedProjectPath(this.rootReal, pinned, {
-          mustExist: true,
           extensions: ['.tex'],
           pinRoot: true
         });
@@ -509,31 +501,11 @@ export class ProjectSession {
     return buildFileMetadata(rel, buf, this.rootReal);
   }
 
-  private updateDirty(rel: string): void {
-    if (this.pendingChanges.has(rel) || (this.inFlightSaves.get(rel) ?? 0) > 0) {
-      this.index.markDirty(rel);
-    } else {
-      this.index.clearDirty(rel);
-    }
-  }
-
   private noteSourceChange(rel: string, buffer?: Buffer): void {
     const version = ++this.changeCounter;
     this.changeVersions.set(rel, version);
     this.pendingChanges.set(rel, buffer ? { version, buffer } : { version });
-    this.updateDirty(rel);
-  }
-
-  private beginInFlightSave(rel: string): void {
-    this.inFlightSaves.set(rel, (this.inFlightSaves.get(rel) ?? 0) + 1);
-    this.updateDirty(rel);
-  }
-
-  private endInFlightSave(rel: string): void {
-    const remaining = (this.inFlightSaves.get(rel) ?? 0) - 1;
-    if (remaining > 0) this.inFlightSaves.set(rel, remaining);
-    else this.inFlightSaves.delete(rel);
-    this.updateDirty(rel);
+    this.index.markDirty(rel);
   }
 
   private async processPendingChanges(): Promise<void> {
@@ -561,7 +533,7 @@ export class ProjectSession {
           this.index.setEntry(rel, metadata);
         }
         this.pendingChanges.delete(rel);
-        this.updateDirty(rel);
+        this.index.clearDirty(rel);
         mutated = true;
       }
     }
@@ -622,6 +594,9 @@ export class ProjectSession {
     } else {
       this.mainFile = null;
       this.mainSource = 'none';
+      // The active build can still be stopped, but a queued build has lost its target.
+      this.queued = this.compile.queued = false;
+      this.queuedReason = null;
     }
   }
 
@@ -653,107 +628,13 @@ export class ProjectSession {
 
   private async resolveProjectPath(
     relInput: string,
-    options: { mustExist?: boolean; forWrite?: boolean; extensions?: readonly string[] } = {}
+    options: { extensions?: readonly string[] } = {}
   ): Promise<{ abs: string; rel: string }> {
     try {
       return await resolveAllowedProjectPath(this.rootReal, relInput, { ...options, pinRoot: true });
     } catch (err) {
       if (err instanceof PathError) throw new ProjectError(err.code, err.message);
       throw err;
-    }
-  }
-
-  // --------------------------------------------------------------- writing
-
-  /**
-   * Saves an edited source file. When `expectedHash` is supplied and the on-disk file has changed
-   * (e.g. an agent edited it concurrently), a ConflictError carrying the disk content is raised
-   * instead of silently overwriting newer work.
-   */
-  saveFile(relInput: string, content: string, expectedHash?: string | null): Promise<FileContent> {
-    // Serialize the check and rename as one operation for all clients of this session.
-    const save = this.saveChain.then(() => this.persistFile(relInput, content, expectedHash));
-    this.saveChain = save.then(
-      () => undefined,
-      () => undefined
-    );
-    return save;
-  }
-
-  private async persistFile(
-    relInput: string,
-    content: string,
-    expectedHash?: string | null
-  ): Promise<FileContent> {
-    if (this.closed) throw new ProjectError('bad_request', 'Project session is closed.');
-    await this.verifyRootIdentity();
-    if (typeof content !== 'string') throw new ProjectError('bad_request', 'content must be a string');
-    const buffer = Buffer.from(content, 'utf8');
-    if (buffer.length > MAX_EDITABLE_BYTES) throw new ProjectError('too_large', 'File is too large to save.');
-    const resolved = await this.resolveProjectPath(relInput, {
-      mustExist: true,
-      forWrite: true,
-      extensions: ALLOWED_SOURCE_EXTENSIONS
-    });
-    this.beginInFlightSave(resolved.rel);
-    try {
-      let diskBuf: Buffer;
-      let stat;
-      try {
-        diskBuf = await fs.readFile(resolved.abs);
-        stat = await fs.stat(resolved.abs);
-      } catch {
-        throw new ProjectError('not_found', 'File not found.');
-      }
-      const diskHash = sha256Hex(diskBuf);
-      if (typeof expectedHash === 'string' && expectedHash.length > 0 && expectedHash !== diskHash) {
-        throw new ConflictError(diskBuf.toString('utf8'), diskHash);
-      }
-      const hash = sha256Hex(buffer);
-      if (hash === diskHash) {
-        // Nothing to write, but still refresh metadata for callers.
-        const current = await this.readFile(resolved.rel);
-        if (current.hash !== diskHash) throw new ConflictError(current.content, current.hash);
-        return current;
-      }
-      const dir = path.dirname(resolved.abs);
-      const tmp = path.join(
-        dir,
-        `.${path.basename(resolved.abs)}.texpane-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`
-      );
-      try {
-        await fs.writeFile(tmp, buffer, { mode: stat.mode & 0o777, flag: 'wx' });
-        await fs.chmod(tmp, stat.mode & 0o777);
-        await this.resolveProjectPath(resolved.rel, {
-          mustExist: true,
-          forWrite: true,
-          extensions: ALLOWED_SOURCE_EXTENSIONS
-        });
-        await commitSource(resolved.abs, tmp, diskHash);
-      } catch (err) {
-        if (err instanceof ProjectError) throw err;
-        throw new ProjectError('bad_request', `Save failed: ${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        await fs.rm(tmp, { force: true }).catch(() => undefined);
-      }
-      const now = Date.now();
-      this.knownHashes.set(resolved.rel, hash);
-      this.noteSourceChange(resolved.rel, buffer);
-      const event: FileChangedEvent = { path: resolved.rel, hash, mtimeMs: now, origin: 'save', at: now };
-      this.emitter.emit('file-changed', event);
-      await this.refreshPending();
-      this.emitState();
-      if (this.config.trusted && (this.config.compileMode === 'on-save' || this.config.compileMode === 'auto')) {
-        try {
-          this.enqueueCompile('save');
-        } catch {
-          /* A replaced root or vanished main must not surface from an automatic save compile. */
-        }
-      }
-      const after = await fs.stat(resolved.abs);
-      return { path: resolved.rel, content, hash, mtimeMs: after.mtimeMs, size: buffer.length };
-    } finally {
-      this.endInFlightSave(resolved.rel);
     }
   }
 
@@ -776,7 +657,6 @@ export class ProjectSession {
     const normalized: ProjectConfigPatch = { ...patch };
     if (typeof patch.main === 'string') {
       const resolved = await this.resolveProjectPath(patch.main, {
-        mustExist: true,
         extensions: ['.tex']
       });
       if (this.isInNestedProject(resolved.rel)) {
@@ -930,7 +810,7 @@ export class ProjectSession {
       return;
     const hash = sha256Hex(buf);
     const prev = this.knownHashes.get(rel);
-    if (prev === hash) return; // our own save or duplicate event
+    if (prev === hash) return; // duplicate event
     const now = Date.now();
     this.knownHashes.set(rel, hash);
     this.noteSourceChange(rel, buf);
@@ -1285,7 +1165,6 @@ export class ProjectSession {
     }
     const col = Number.isFinite(column) ? Math.max(0, Math.min(100000, Math.trunc(column))) : 0;
     const resolved = await this.resolveProjectPath(relInput, {
-      mustExist: true,
       extensions: ['.tex']
     });
     const { pdfPath } = await this.requirePdfForSync();
@@ -1383,8 +1262,7 @@ export class ProjectSession {
       engine: success.engine,
       builtAt: success.builtAt,
       hasSynctex: success.hasSynctex,
-      stale: this.compile.pdfStale || success.mainFile !== this.mainFile || success.engine !== this.config.engine,
-      url: `/api/pdf/${encodeURIComponent(success.rev)}`
+      stale: this.compile.pdfStale || success.mainFile !== this.mainFile || success.engine !== this.config.engine
     };
   }
 
@@ -1465,7 +1343,7 @@ export class ProjectSession {
         /* ignore */
       }
     }
-    await Promise.all([this.saveChain, this.configChain, this.refreshChain]);
+    await Promise.all([this.configChain, this.refreshChain]);
     this.notifyIdle();
     this.emitter.removeAllListeners();
   }

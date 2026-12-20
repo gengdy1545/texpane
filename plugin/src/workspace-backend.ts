@@ -92,7 +92,6 @@ const REMOTE_REQUEST_MESSAGES: Record<string, string> = {
   untrusted: 'Enable compilation for the remote project first.',
   no_main: 'The remote project has no main document.',
   conflict: 'The remote file changed.',
-  conflict_busy: 'The remote project is busy; try again.',
   sync_unavailable: 'The remote project has no compiled PDF with SyncTeX data.',
   tool_missing: 'A required TeX tool is missing on the remote host.',
   compile_failed: 'The remote compilation failed.',
@@ -118,8 +117,7 @@ const REMOTE_REQUEST_MESSAGES: Record<string, string> = {
   method_not_allowed: 'The remote TeXPane service does not support this request.',
   no_project: 'Select a project in the TeXPane sidebar first.',
   stale_selection: 'The selected project changed. Refresh and try again.',
-  invalid_selection: 'The selected project is not available in this workspace.',
-  workspace_required: 'Project selection is only available in workspace mode.'
+  invalid_selection: 'The selected project is not available in this workspace.'
 };
 
 /** Returns a fixed, path-free error for a remote request failure. */

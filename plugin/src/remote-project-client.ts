@@ -176,10 +176,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   tool_missing: 'A required TeX tool is missing on the remote host.',
   compile_failed: 'The remote compilation failed.',
   conflict: 'The remote file changed.',
-  conflict_busy: 'The remote project is busy; try again.',
   no_project: 'No LaTeX project is selected in the remote workspace.',
   stale_generation: 'The remote workspace selection changed; reload and try again.',
-  workspace_required: 'The remote service does not support workspace project selection.',
   protocol_unsupported: 'The remote TeXPane service does not support the required remote protocol.',
   version_mismatch: 'The remote TeXPane service version is not supported.',
   project_mismatch: 'The remote TeXPane service is serving a different project than the configured workspace.',
@@ -552,8 +550,7 @@ function isPdfInfo(value: unknown): boolean {
     typeof value.builtAt === 'number' &&
     Number.isFinite(value.builtAt) &&
     typeof value.hasSynctex === 'boolean' &&
-    typeof value.stale === 'boolean' &&
-    typeof value.url === 'string'
+    typeof value.stale === 'boolean'
   );
 }
 

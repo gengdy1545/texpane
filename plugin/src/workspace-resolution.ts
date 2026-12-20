@@ -166,7 +166,7 @@ function localPathProblem(value: unknown): string | null {
     return 'The workspace path is not a valid local filesystem path.';
   }
   if (value.startsWith('\\\\') || value.startsWith('//')) {
-    return 'The workspace path is not a local filesystem path. TeXPane cannot access remote or WSL shared paths here; use a local workspace or the standalone TeXPane launcher instead.';
+    return 'The workspace path is not a local filesystem path. Open a local folder or connect to a paired Linux workspace in Orca.';
   }
   if (!path.isAbsolute(value)) {
     return 'The workspace path is not absolute and cannot be opened as a local project.';

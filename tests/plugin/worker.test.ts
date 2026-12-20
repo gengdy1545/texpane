@@ -584,7 +584,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","launchUrl":"http://127.0.0.1:${port}/#token=${token}","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -809,7 +809,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","launchUrl":"http://127.0.0.1:${port}/#token=${token}","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -941,7 +941,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${server.port}/","launchUrl":"http://127.0.0.1:${server.port}/#token=${token}","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${server.port}/","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;

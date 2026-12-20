@@ -70,14 +70,10 @@ export const zhCN = {
   'SyncTeX found no matching source line.': 'SyncTeX 未找到对应的源码位置。',
   'Connect the editor to a workspace first.': '当前编辑器尚未连接到工作区。',
   'Show editor and PDF': '返回并排编辑',
-  'Open this document in the TeXPane editor in Orca Desktop.':
-    '此视图需要在 Orca 桌面自定义编辑器框架中打开（当前客户端未提供文档会话）。请切换到 TeXPane 本地工作区模式，或在 Orca 桌面中启用 TeXPane 编辑器。',
-  'Orca cannot connect to the TeXPane worker.':
-    '当前宿主未提供插件请求接口，无法连接 TeXPane 工作进程。请使用 TeXPane 本地工作区模式。',
+  'Open this document in the TeXPane editor in Orca Desktop.': '请在 Orca 桌面版中使用 TeXPane 编辑器打开此文件。',
+  'Orca cannot connect to the TeXPane worker.': 'Orca 无法连接到 TeXPane 工作进程。',
   'Missing editor container.': '编辑器容器缺失，无法启动 TeXPane 编辑器。',
   'Make their contents distinct and reopen the file.': '请让各文件内容不同后再重新打开。',
-  'Use Orca Desktop or launch the standalone workspace with bin/texpane.':
-    '请使用 Orca 桌面版，或通过 bin/texpane 启动本地工作区。',
   'Line {0}, column {1}': '行 {0}，列 {1}',
   '{0} (unbound)': '{0}（未绑定源文件）',
   'Showing {0} ({1}). Compile to preview {2} ({3}).':

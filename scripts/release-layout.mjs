@@ -7,7 +7,6 @@ export function releaseAssets(version) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version');
   return {
     orca: `texpane-${version}-orca.zip`,
-    server: `texpane-${version}-server.zip`,
     vscode: vsixName(version)
   };
 }

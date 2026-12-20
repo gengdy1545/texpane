@@ -327,7 +327,6 @@ export class ProjectEntry {
     let resolved;
     try {
       resolved = await resolveAllowedProjectPath(this.rootReal, rel, {
-        mustExist: true,
         extensions
       });
     } catch (error) {

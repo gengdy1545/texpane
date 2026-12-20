@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 // Build-time strings injected by scripts/package-plugin.mjs from the checked-in launcher and
-// the standalone server bundle built with the same options as scripts/build.mjs.
+// the workspace service bundle built with the same options as scripts/build.mjs.
 declare const TEXPANE_MANAGED_LAUNCHER_SOURCE: string | undefined;
 declare const TEXPANE_MANAGED_LAUNCHER_SHA256: string | undefined;
 declare const TEXPANE_MANAGED_SERVER_SOURCE: string | undefined;
@@ -28,7 +28,7 @@ function sha256Hex(data: Uint8Array): string {
 }
 
 /**
- * Returns the verified managed SSH launcher source, matching standalone server bytes and
+ * Returns the verified managed SSH launcher source, matching workspace service bytes and
  * the server payload SHA-256. The assets are embedded at plugin build time; a missing or
  * mismatched embedded value fails closed instead of launching unverified content.
  */

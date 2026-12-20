@@ -12,8 +12,7 @@ export type ProjectErrorCode =
   | 'bad_request'
   | 'tool_missing'
   | 'compile_failed'
-  | 'sync_unavailable'
-  | 'conflict_busy';
+  | 'sync_unavailable';
 
 export class ProjectError extends Error {
   readonly code: ProjectErrorCode;
@@ -24,20 +23,5 @@ export class ProjectError extends Error {
     this.name = 'ProjectError';
     this.code = code;
     this.details = details;
-  }
-}
-
-export class ConflictError extends ProjectError {
-  readonly currentContent: string;
-  readonly currentHash: string;
-
-  constructor(currentContent: string, currentHash: string) {
-    super('conflict', 'The file changed on disk. Resolve the conflict before saving.', {
-      currentContent,
-      currentHash
-    });
-    this.name = 'ConflictError';
-    this.currentContent = currentContent;
-    this.currentHash = currentHash;
   }
 }

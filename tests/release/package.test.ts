@@ -51,13 +51,11 @@ describe('Orca release identity', () => {
 });
 
 describe('distribution checksums', () => {
-  it('verifies exactly the three versioned assets and detects changes after packaging', async ({
-    onTestFinished
-  }) => {
+  it('verifies both versioned extensions and detects changes after packaging', async ({ onTestFinished }) => {
     const dir = await mkdtemp(path.join(tmpdir(), 'texpane-sums-'));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const assets = releaseAssets(version);
-    const names = ['texpane-1.2.3-orca.zip', 'texpane-1.2.3-server.zip', 'texpane-1.2.3.vsix'];
+    const names = ['texpane-1.2.3-orca.zip', 'texpane-1.2.3.vsix'];
     expect(Object.values(assets)).toEqual(names);
     for (const name of names) await writeFile(path.join(dir, name), name);
     const sums = await releaseChecksums(dir, version);
@@ -72,7 +70,7 @@ describe('distribution checksums', () => {
     await writeFile(vsix, 'changed');
     await expect(verifyReleaseChecksums(dir, version)).rejects.toThrow(/SHA256SUMS/);
     await rm(vsix);
-    await symlink(assets.server, vsix);
+    await symlink(assets.orca, vsix);
     await expect(verifyReleaseChecksums(dir, version)).rejects.toThrow(/Invalid release asset/);
   });
 });

@@ -80,7 +80,7 @@ async function readCheckedLauncher(base) {
 }
 
 /**
- * Builds the standalone server payload from checked-in source with the same esbuild options
+ * Builds the workspace service payload from checked-in source with the same esbuild options
  * as buildServer, then returns the text defines embedded into the trusted worker bundle.
  */
 export async function buildManagedAssetDefines(options = {}) {

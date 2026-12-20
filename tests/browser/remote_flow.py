@@ -122,15 +122,10 @@ def start_server(node: str, project: Path, state_dir: Path, log_path: Path):
     stderr_file = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [
-            node,
+            os.environ.get("TEXPANE_TEST_SERVER_NODE") or node,
             str(SERVER),
-            "--project",
             str(project),
-            "--workspace",
-            "--state-dir",
             str(state_dir),
-            "--no-watch",
-            "--json",
         ],
         stdout=subprocess.PIPE,
         stderr=stderr_file,
@@ -145,7 +140,7 @@ def start_server(node: str, project: Path, state_dir: Path, log_path: Path):
         stderr_file.close()
         raise AssertionError(f"loopback server failed to start; log tail:\n{tail}")
     info = json.loads(line)
-    for key in ("url", "launchUrl", "token", "projectRoot", "version"):
+    for key in ("url", "token", "projectRoot", "version"):
         if not info.get(key):
             proc.terminate()
             stderr_file.close()
@@ -158,7 +153,6 @@ def write_managed_doubles(bin_dir: Path, launch_json: Path, project: Path, serve
     bin_dir.mkdir(parents=True, exist_ok=True)
     launch = {
         "url": server_info["url"],
-        "launchUrl": server_info["launchUrl"],
         "token": server_info["token"],
         "port": server_info["port"],
         "host": "127.0.0.1",
@@ -586,7 +580,7 @@ def wait_connected_editor(
 
 def run_flow(work: Path, project: Path, shots: Path, host: HostClient, server_info: dict, meta: dict) -> dict:
     MANAGED_TOKENS.clear()
-    launch_url = server_info["launchUrl"]
+    endpoint_url = server_info["url"]
     launch_token = server_info["token"]
     bridge_source = BRIDGE_HELPER.read_text(encoding="utf-8")
     flow = Flow(work, host, project, shots, bridge_source)
@@ -635,8 +629,8 @@ def run_flow(work: Path, project: Path, shots: Path, host: HostClient, server_in
             # ---- 2. connect from the panel -> remoteChanged -> re-identify + preview ----
             rpc_before_connect = len(host.state()["rpc"])
             connected = panel_connect(host, WS_PRIMARY, expected_project=str(project))
-            if launch_url and launch_url in json.dumps(connected):
-                raise AssertionError("managedConnect status leaked the launch URL")
+            if endpoint_url and endpoint_url in json.dumps(connected):
+                raise AssertionError("managedConnect status leaked the private endpoint")
             if launch_token and launch_token in json.dumps(connected):
                 raise AssertionError("managedConnect status leaked the launch token")
             wait_remote_post(host, WS_PRIMARY, True)
@@ -1083,8 +1077,8 @@ def main() -> int:
     launch_json: Path | None = None
     try:
         server_proc, server_stderr, server_info = start_server(node, project, server_state_dir, server_log)
-        launch_url = server_info["launchUrl"]
-        secrets = [launch_url, server_info["token"]]
+        endpoint_url = server_info["url"]
+        secrets = [endpoint_url, server_info["token"]]
         bin_dir = work / "managed-bin"
         doubles_temp = tempfile.TemporaryDirectory(prefix="texpane-managed-doubles-")
         launch_json = Path(doubles_temp.name) / "launch.json"

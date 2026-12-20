@@ -115,7 +115,7 @@ export async function projectRelativePathForDocument(
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     try {
-      return await resolveAllowedProjectPath(rootReal, candidate, { mustExist: true, extensions });
+      return await resolveAllowedProjectPath(rootReal, candidate, { extensions });
     } catch {
       /* try the next alias */
     }

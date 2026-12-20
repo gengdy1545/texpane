@@ -38,7 +38,6 @@ let tmp: string;
 let remoteRoot: string;
 let localStateDir: string;
 let remoteStateDir: string;
-let staticDir: string;
 let binDir: string;
 let oldPath: string | undefined;
 let oldCliBinDir: string | undefined;
@@ -103,7 +102,7 @@ case " $* " in
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${info.port}/","launchUrl":"http://127.0.0.1:${info.port}/#token=${TOKEN}","token":"${TOKEN}","port":${info.port},"host":"127.0.0.1","projectRoot":"${info.projectRoot}","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${info.port}/","token":"${TOKEN}","port":${info.port},"host":"127.0.0.1","projectRoot":"${info.projectRoot}","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
     cat >/dev/null
     ;;
 esac
@@ -140,13 +139,11 @@ beforeEach(async () => {
   remoteRoot = path.join(tmp, 'remote-project');
   localStateDir = path.join(tmp, 'local-state');
   remoteStateDir = path.join(tmp, 'remote-state');
-  staticDir = path.join(tmp, 'web');
   binDir = path.join(tmp, 'bin');
   await fs.mkdir(remoteRoot, { recursive: true });
   await writeText(remoteRoot, 'main.tex', MAIN_TEX);
   await writeText(remoteRoot, 'sections/a.tex', SECTION_TEX);
   await writeText(remoteRoot, 'notes.txt', 'not source\n');
-  await writeText(staticDir, 'index.html', '<!doctype html><title>TeXPane test</title>');
   await fs.mkdir(binDir, { recursive: true });
   const pdf = path.join(tmp, 'fixture.pdf');
   await fs.writeFile(pdf, FIXTURE_PDF);
@@ -190,9 +187,7 @@ exit 1
   process.env.TEXPANE_STATE_DIR = localStateDir;
   const started = await startTexPaneServer({
     projectRoot: remoteRoot,
-    workspace: true,
     stateDir: remoteStateDir,
-    staticDir,
     token: TOKEN,
     watch: false,
     port: 0

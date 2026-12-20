@@ -221,8 +221,6 @@ function createViewer(): void {
     {
       locale,
       assets: pdfAssets,
-      cMapUrl: null,
-      standardFontDataUrl: null,
       highlightDurationMs: 1800
     }
   );

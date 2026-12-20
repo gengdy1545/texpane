@@ -1,6 +1,6 @@
 # Remote workspaces
 
-The Orca plugin connects an Orca Desktop workspace to a project on another machine through managed SSH. For browser editing on a project host see [browser workspace](browser-workspace.md); for VS Code Remote SSH workspaces see [VS Code](vscode.md).
+The Orca plugin connects an Orca Desktop workspace to a project on another machine through managed SSH. For VS Code Remote SSH workspaces see [VS Code](vscode.md).
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ The Orca plugin connects an Orca Desktop workspace to a project on another machi
 - A TeX distribution with `latexmk`, `synctex` and at least one of `pdflatex`, `xelatex` or `lualatex`, plus the classes, fonts and bibliography tools used by the project.
 - Node.js 22 or newer. A compatible `node` on the SSH session's `PATH` takes precedence. To check the version visible to SSH, run `ssh your-host 'command -v node && node --version'` from the desktop.
 - POSIX `sh` and standard utilities including `mktemp`, `mkfifo` and one of `sha256sum`, `shasum` or `openssl`.
-- Orca Desktop, the TeXPane plugin and the standalone server archive are not required on the project host.
+- The project host needs no separate installation of Orca Desktop or TeXPane.
 
 If the SSH session cannot find a compatible Node.js, TeXPane checks Orca’s pinned Node.js 24 runtime on Linux x64 and arm64. Orca’s runtime subdirectories can have mode `775` when the SSH user owns `~/.orca-remote` and its mode is `700`. TeXPane still verifies the executable’s permissions, size and SHA-256 digest. If that runtime is absent, it checks `~/.local/bin/node`, `~/.local/node24/bin/node`, `~/.local/node22/bin/node` and the eight newest version directories under `~/.nvm/versions/node/`. These user installations must be owned by the SSH user, with no symlinks or group or other write access from the home directory to the executable. TeXPane never loads shell profiles or installs software. A failed Orca runtime check stops discovery.
 
@@ -84,8 +84,8 @@ Click the information icon beside a Node.js error to see the troubleshooting ste
 
 ## Security
 
-TeXPane keeps the temporary service token in memory and does not expose a launch URL. Opening a remote workspace or panel reads Orca metadata only and starts no OpenSSH session. The **Environment** selector appears only when Orca cannot attribute the workspace host. OpenSSH starts only after you click **Connect**. The SSH destination is the verified Orca SSH target name; TeXPane does not guess a destination. Before connecting, TeXPane checks the effective SSH configuration and refuses an invalid or unsafe configuration (see [Prerequisites](#prerequisites)). OpenSSH runs with batch mode, strict host key checking and no agent or X11 forwarding, TTY, remote command or connection multiplexing. The launcher verifies the embedded server payload's SHA-256 before running it, starts the server in workspace mode for the exact workspace root, uses a private temporary runtime directory and removes it on disconnect or failure. TeXPane does not install software globally or persist secrets.
+TeXPane keeps the temporary service token in memory. Opening a remote workspace or panel reads Orca metadata only and starts no OpenSSH session. The **Environment** selector appears only when Orca cannot attribute the workspace host. OpenSSH starts only after you click **Connect**. The SSH destination is the verified Orca SSH target name; TeXPane does not guess a destination. Before connecting, TeXPane checks the effective SSH configuration and refuses an invalid or unsafe configuration (see [Prerequisites](#prerequisites)). OpenSSH runs with batch mode, strict host key checking and no agent or X11 forwarding, TTY, remote command or connection multiplexing. The launcher verifies the embedded server payload's SHA-256 before running it, starts the service for the exact workspace root, uses a private temporary runtime directory and removes it on disconnect or failure. TeXPane does not install software globally or persist secrets.
 
 TeX runs on the project host with shell escape disabled and `latexmk` startup files ignored. These flags do not sandbox untrusted TeX. Review [security](../SECURITY.md) before enabling compilation.
 
-See [development](development.md) for local packaging and remote checks, [user guide](user-guide.md) for editor and PDF controls and [browser workspace](browser-workspace.md) for the independent standalone server.
+See [development](development.md) for local packaging and remote checks. The [Orca guide](user-guide.md) covers editor and PDF controls.

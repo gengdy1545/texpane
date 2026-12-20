@@ -13,12 +13,12 @@
 - Use the native editor and TeXPane sidebar in local folders and Remote SSH windows. Select a main file and engine, browse the outline, check English and Chinese counts and follow diagnostics.
 - Build and stop from the PDF toolbar. Use SyncTeX in either direction. Workspace Trust and per-project compilation consent apply separately.
 
-### Browser and builds
+### Builds and distribution
 
-- Run the prebuilt browser and managed SSH services on Node.js 22 or newer. Browser workspaces use their own settings and keep drafts across build target changes.
+- Orca includes the remote workspace service. It runs on Node.js 22 or newer on the paired Linux host.
 - Keep the last good PDF after a build error, ignore jumps from stale previews and resolve included files consistently across the outline and word counts.
-- Verify the Orca ZIP, server ZIP and VSIX against one SHA-256 manifest.
+- Verify the Orca ZIP and VSIX against one SHA-256 manifest.
 
 ## 0.1.0
 
-- Initial Orca and browser release with local builds, PDF preview, SyncTeX and bilingual counts.
+- Initial Orca release with local builds, PDF preview, SyncTeX and bilingual counts.

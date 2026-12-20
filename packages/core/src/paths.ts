@@ -159,15 +159,6 @@ export function projectIdFor(rootReal: string): string {
   return sha256Hex(rootReal).slice(0, 16);
 }
 
-export async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fs.lstat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Returns the canonical project root for filesystem checks. On macOS the configured root may
  * pass through symlinked system directories (`/tmp`, `/var`) or a symlinked checkout; callers
@@ -221,8 +212,6 @@ export interface ResolvedProjectPath {
 }
 
 export interface ResolveOptions {
-  mustExist?: boolean;
-  forWrite?: boolean;
   extensions?: readonly string[];
   /** When true, only checks forbidden/traversal rules; used for directories. */
   allowAnyExtension?: boolean;
@@ -236,20 +225,14 @@ export interface ResolveOptions {
 /**
  * Resolves `relInput` inside a real (symlink-resolved) project root and guarantees the target
  * and its real path stay inside that root, avoid forbidden segments and have an allowed
- * extension. Symlinked targets are refused for writes.
+ * extension.
  */
 export async function resolveAllowedProjectPath(
   root: string,
   relInput: string,
   options: ResolveOptions = {}
 ): Promise<ResolvedProjectPath> {
-  const {
-    mustExist = true,
-    forWrite = false,
-    extensions = ALLOWED_SOURCE_EXTENSIONS,
-    allowAnyExtension = false,
-    pinRoot = false
-  } = options;
+  const { extensions = ALLOWED_SOURCE_EXTENSIONS, allowAnyExtension = false, pinRoot = false } = options;
   const rootReal = await canonicalRoot(root, pinRoot);
 
   let rel: string;
@@ -273,87 +256,32 @@ export async function resolveAllowedProjectPath(
     throw new PathError('outside_project', 'path escapes the project root');
   }
 
-  if (mustExist) {
-    let stat;
-    try {
-      stat = await fs.lstat(candidate);
-    } catch {
-      throw new PathError('not_found', 'file not found');
-    }
-    if (stat.isSymbolicLink() && forWrite) {
-      throw new PathError('symlink', 'writing through symbolic links is not allowed');
-    }
-    if (stat.isDirectory()) {
-      throw new PathError('not_allowed', 'path is a directory');
-    }
-    let real: string;
-    try {
-      real = await fs.realpath(candidate);
-    } catch {
-      throw new PathError('not_found', 'file not found');
-    }
-    if (!isInsideRoot(rootReal, real)) {
-      throw new PathError('outside_project', 'symbolic link escapes the project root');
-    }
-    const realRel = toPosix(path.relative(rootReal, real));
-    if (isForbiddenRelativePath(realRel) || isNestedRepositoryPath(rootReal, realRel)) {
-      throw new PathError('forbidden_path', 'path is not accessible');
-    }
-    if (!allowAnyExtension && !hasAllowedExtension(realRel, extensions)) {
-      throw new PathError('not_allowed', 'file type is not allowed');
-    }
-    return { abs: real, rel: realRel, requestedRel: rel };
-  }
-
-  // Target may not exist (write/create). Resolve the closest existing ancestor and keep it
-  // inside the project; reject symlinked existing targets.
-  let ancestor = path.dirname(candidate);
-  while (!(await pathExists(ancestor))) {
-    const next = path.dirname(ancestor);
-    if (next === ancestor) break;
-    ancestor = next;
-  }
-  let ancestorReal: string;
+  let stat;
   try {
-    ancestorReal = await fs.realpath(ancestor);
+    stat = await fs.lstat(candidate);
   } catch {
-    throw new PathError('outside_project', 'parent directory cannot be resolved');
+    throw new PathError('not_found', 'file not found');
   }
-  if (ancestorReal !== rootReal && !isInsideRoot(rootReal, ancestorReal)) {
-    throw new PathError('outside_project', 'parent directory escapes the project root');
+  if (stat.isDirectory()) {
+    throw new PathError('not_allowed', 'path is a directory');
   }
-  const ancestorRel = toPosix(path.relative(rootReal, ancestorReal));
-  if (ancestorRel && (isForbiddenRelativePath(ancestorRel) || isNestedRepositoryPath(rootReal, ancestorRel))) {
+  let real: string;
+  try {
+    real = await fs.realpath(candidate);
+  } catch {
+    throw new PathError('not_found', 'file not found');
+  }
+  if (!isInsideRoot(rootReal, real)) {
+    throw new PathError('outside_project', 'symbolic link escapes the project root');
+  }
+  const realRel = toPosix(path.relative(rootReal, real));
+  if (isForbiddenRelativePath(realRel) || isNestedRepositoryPath(rootReal, realRel)) {
     throw new PathError('forbidden_path', 'path is not accessible');
   }
-  const existing = await pathExists(candidate);
-  if (existing) {
-    const stat = await fs.lstat(candidate);
-    if (stat.isSymbolicLink() && forWrite) {
-      throw new PathError('symlink', 'writing through symbolic links is not allowed');
-    }
-    const real = await fs.realpath(candidate);
-    if (!isInsideRoot(rootReal, real)) {
-      throw new PathError('outside_project', 'symbolic link escapes the project root');
-    }
-    const realRel = toPosix(path.relative(rootReal, real));
-    if (isForbiddenRelativePath(realRel) || isNestedRepositoryPath(rootReal, realRel)) {
-      throw new PathError('forbidden_path', 'path is not accessible');
-    }
-    if (!allowAnyExtension && !hasAllowedExtension(realRel, extensions)) {
-      throw new PathError('not_allowed', 'file type is not allowed');
-    }
-    return { abs: real, rel: realRel, requestedRel: rel };
+  if (!allowAnyExtension && !hasAllowedExtension(realRel, extensions)) {
+    throw new PathError('not_allowed', 'file type is not allowed');
   }
-  const abs = path.join(ancestorReal, path.relative(ancestor, candidate));
-  if (!isInsideRoot(rootReal, abs)) {
-    throw new PathError('outside_project', 'path escapes the project root');
-  }
-  const realRel = toPosix(path.relative(rootReal, abs));
-  if (isForbiddenRelativePath(realRel)) {
-    throw new PathError('forbidden_path', 'path is not accessible');
-  }
-  return { abs, rel: realRel, requestedRel: rel };
+  return { abs: real, rel: realRel, requestedRel: rel };
 }
 
 /** Resolves a possibly absolute path reported by an external tool (e.g. SyncTeX). */

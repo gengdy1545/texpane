@@ -130,12 +130,10 @@ async function snapshotTree(dir: string, rel = ''): Promise<Record<string, { con
 async function setupFixture(tmp: string): Promise<{
   root: string;
   stateDir: string;
-  staticDir: string;
   binDir: string;
 }> {
   const root = path.join(tmp, 'project');
   const stateDir = path.join(tmp, 'state');
-  const staticDir = path.join(tmp, 'web');
   const binDir = path.join(tmp, 'bin');
   await fs.mkdir(root, { recursive: true });
   await writeText(
@@ -147,7 +145,6 @@ async function setupFixture(tmp: string): Promise<{
   await writeText(root, 'sections/dup1.tex', 'duplicate content\n');
   await writeText(root, 'sections/dup2.tex', 'duplicate content\n');
   await writeText(root, 'notes.txt', 'not source\n');
-  await writeText(staticDir, 'index.html', '<!doctype html><title>TeXPane test</title>');
   await fs.mkdir(binDir, { recursive: true });
   const pdf = path.join(tmp, 'fixture.pdf');
   await fs.writeFile(pdf, PDF_TEXT);
@@ -181,7 +178,7 @@ fi
 `,
     { mode: 0o755 }
   );
-  return { root, stateDir, staticDir, binDir };
+  return { root, stateDir, binDir };
 }
 
 describe('RemoteProjectClient endpoint validation', () => {
@@ -1430,7 +1427,6 @@ describe('RemoteProjectClient synthetic project round trip', () => {
     const started = await startTexPaneServer({
       projectRoot: fixture.root,
       stateDir: fixture.stateDir,
-      staticDir: fixture.staticDir,
       token: TOKEN,
       watch: false,
       port: 0
@@ -1451,6 +1447,7 @@ describe('RemoteProjectClient synthetic project round trip', () => {
       });
 
       const initial = await client.getState();
+      const generation = initial.selection!.generation;
       expect(initial.mainFile).toBe('main.tex');
       expect(initial.sourceFiles).toContain('sections/a.tex');
       expect(initial.projectRoot).toBe(info.projectRoot);
@@ -1461,16 +1458,20 @@ describe('RemoteProjectClient synthetic project round trip', () => {
       expect(await client.locateByFingerprint(computeFingerprint('\\section{Later}\nText\n'))).toEqual([
         'later.tex'
       ]);
-      const projectWords = await client.wordCount();
+      const projectWords = await client.wordCount(undefined, false, generation);
       expect(projectWords.sections.map(section => [section.file, section.title])).toEqual([['main.tex', 'One']]);
       expect(projectWords.stats.words.body.en).toBe(1);
-      const fileWords = await client.wordCount('sections/a.tex', true);
+      const fileWords = await client.wordCount('sections/a.tex', true, generation);
       expect(fileWords.sections.map(section => [section.file, section.title])).toEqual([
         ['sections/a.tex', 'Part']
       ]);
       expect(fileWords.stats.words.body.en).toBe(1);
-      await expect(client.wordCount('notes.txt')).rejects.toMatchObject({ code: 'invalid_params' });
-      await expect(client.wordCount('../escape.tex')).rejects.toMatchObject({ code: 'invalid_path' });
+      await expect(client.wordCount('notes.txt', false, generation)).rejects.toMatchObject({
+        code: 'invalid_params'
+      });
+      await expect(client.wordCount('../escape.tex', false, generation)).rejects.toMatchObject({
+        code: 'invalid_path'
+      });
 
       const aContent = '\\section{Part}\ntext\n';
       expect(await client.locateByFingerprint(computeFingerprint(aContent.replace(/\n/g, '\r\n')))).toEqual([
@@ -1490,11 +1491,11 @@ describe('RemoteProjectClient synthetic project round trip', () => {
       await expect(client.readFile('../escape.tex')).rejects.toMatchObject({ code: 'invalid_path' });
       await expect(client.readFile('/etc/passwd')).rejects.toMatchObject({ code: 'invalid_path' });
 
-      const updated = await client.updateConfig({ trusted: true, compileMode: 'manual' });
+      const updated = await client.updateConfig({ trusted: true, compileMode: 'manual' }, generation);
       expect(updated.config).toMatchObject({ trusted: true, compileMode: 'manual' });
       expect(updated.state.trusted).toBe(true);
 
-      const startedCompile = await client.compile();
+      const startedCompile = await client.compile(generation);
       expect(['queued', 'running', 'success']).toContain(startedCompile.compile.status);
       let compiled = startedCompile;
       await waitFor(async () => {
@@ -1579,7 +1580,7 @@ describe('RemoteProjectClient synthetic project round trip', () => {
       try {
         await waitFor(() => seen.connected >= 1 && seen.states.length >= 1, 5000);
         expect(seen.states[0]?.projectRoot).toBe(info.projectRoot);
-        await client.updateConfig({ compileMode: 'auto' });
+        await client.updateConfig({ compileMode: 'auto' }, generation);
         await waitFor(() => seen.states.some(state => state.config.compileMode === 'auto'), 5000);
         expect(seen.fatal).toHaveLength(0);
       } finally {
@@ -1959,7 +1960,7 @@ describe('RemoteProjectClient workspace selection validation', () => {
       }
       expect(requests).toHaveLength(0);
 
-      // Without a generation, no header is sent (standalone server compatibility).
+      // Without a generation, no header is sent.
       await client.updateConfig({ trusted: true });
       await client.compile();
       await client.stopCompile();
@@ -2087,9 +2088,7 @@ describe('RemoteProjectClient workspace flow', () => {
     process.env.PATH = `${fixture.binDir}:${oldPath}`;
     const started = await startTexPaneServer({
       projectRoot: workspace,
-      workspace: true,
       stateDir: fixture.stateDir,
-      staticDir: fixture.staticDir,
       token: TOKEN,
       watch: false,
       port: 0

@@ -475,9 +475,7 @@ function createViewer(): void {
     {
       locale: orcaApi.locale,
       assets: pdfAssets,
-      highlightDurationMs: 1500,
-      cMapUrl: null,
-      standardFontDataUrl: null
+      highlightDurationMs: 1500
     }
   );
 }
@@ -1374,7 +1372,7 @@ function wireUi(): void {
 function showFallbackHost(reason: string): void {
   setBindingState('unavailable');
   setBindNotice(reason, 'danger');
-  setPdfFallback(t('Use Orca Desktop or launch the standalone workspace with bin/texpane.'));
+  setPdfFallback(t('Open this document in the TeXPane editor in Orca Desktop.'));
   if (compileBtn) compileBtn.disabled = true;
   if (forwardSyncBtn) forwardSyncBtn.disabled = true;
   if (forwardSyncCompactBtn) forwardSyncCompactBtn.disabled = true;

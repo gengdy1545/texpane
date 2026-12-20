@@ -117,7 +117,7 @@ describe('real TeX integration', () => {
     const quickLine = findLine(quickSource, QUICK_HEADING);
     const syncLine = findLine(syncSource, SYNC_HEADING);
     const beforeTree = await listProjectTree(project);
-    const s = await openSession(false);
+    const s = await openSession(true);
     await s.updateConfig({ trusted: true, compileMode: 'manual', engine: 'pdflatex' });
     const state0 = await s.getState();
     expect(state0.mainFile).toBe('main.tex');
@@ -169,13 +169,9 @@ describe('real TeX integration', () => {
     await s.updateConfig({ compileMode: 'on-save' });
     const current = await s.readFile(QUICK_START);
     expect(current.content).toContain(QUICK_SENTENCE);
-    await s.saveFile(
-      QUICK_START,
-      current.content.replace(QUICK_SENTENCE, 'The project stays compact.'),
-      current.hash
-    );
-    expect(s.getState().compile.running || s.getState().compile.queued).toBe(true);
-    await waitFor(() => s.isIdle(), 90000, 100);
+    const beforeSave = s.getState().compile.runCount;
+    await writeText(project, QUICK_START, current.content.replace(QUICK_SENTENCE, 'The project stays compact.'));
+    await waitFor(() => s.getState().compile.runCount > beforeSave && s.isIdle(), 90000, 100);
     state = await s.getState();
     expect(state.compile.status).toBe('success');
     expect(state.pdf!.rev).not.toBe(rev1);
@@ -190,7 +186,7 @@ describe('real TeX integration', () => {
       'The project stays compact.',
       '\\undefinedcommandxyz The project stays compact.'
     );
-    await s.saveFile(QUICK_START, broken, edited.hash);
+    await writeText(project, QUICK_START, broken);
     await waitFor(() => s.isIdle() && s.getState().compile.status === 'error', 90000, 100);
     state = await s.getState();
     expect(state.compile.status).toBe('error');
@@ -206,8 +202,7 @@ describe('real TeX integration', () => {
     expect(await s.forwardSync(QUICK_START, quickLine, 0)).not.toBeNull();
 
     // Fix the error and switch engine to XeLaTeX.
-    const brokenFile = await s.readFile(QUICK_START);
-    await s.saveFile(QUICK_START, quickSource, brokenFile.hash);
+    await writeText(project, QUICK_START, quickSource);
     await waitFor(() => s.isIdle() && s.getState().compile.status === 'success', 90000, 100);
     await s.updateConfig({ engine: 'xelatex', compileMode: 'manual' });
     expect((await s.getEffectiveConfig()).command).toContain('-xelatex');
@@ -247,7 +242,6 @@ describe('real TeX integration', () => {
     await s.updateConfig({ main: 'main.tex', engine: 'pdflatex', compileMode: 'manual' });
     await compileAndWait(s);
     await s.updateConfig({ compileMode: 'auto' });
-    expect(s.getState().watchEnabled).toBe(false); // session opened with watch:false
     await s.close();
     session = null;
 

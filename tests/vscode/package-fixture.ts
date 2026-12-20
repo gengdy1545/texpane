@@ -55,7 +55,7 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
     await cp(path.join(repoRoot, 'plugin', 'icon.png'), path.join(root, 'plugin', 'icon.png'));
 
     const rootPackage = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'));
-    for (const name of ['core', 'editor', 'server', 'web']) {
+    for (const name of ['core', 'editor', 'server']) {
       await mkdir(path.join(root, 'packages', name), { recursive: true });
       await writeFile(
         path.join(root, 'packages', name, 'package.json'),
