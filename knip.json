@@ -30,5 +30,5 @@
       "project": ["src/**/*.ts", "test/**/*.ts"]
     }
   },
-  "ignoreDependencies": ["orca"]
+  "ignoreDependencies": ["orca", "vscode"]
 }
