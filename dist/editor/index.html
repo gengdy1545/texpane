@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n>TeXPane Editor</title>
+    <link rel="stylesheet" href="./editor.css" />
+  </head>
+  <body>
+    <div id="app" class="app" data-binding="pending">
+      <div id="bindBanner" class="banner" hidden></div>
+      <div id="banner" class="banner" hidden></div>
+      <div id="body" class="body">
+        <section id="editorPane" class="editor-pane">
+          <div id="editorHost" class="editor-host"></div>
+        </section>
+        <div
+          data-i18n
+          id="splitter"
+          class="splitter"
+          aria-label="Drag to resize the panes"
+          role="separator"
+          aria-orientation="vertical"
+        >
+          <div data-i18n id="syncControls" class="sync-controls" role="group" aria-label="SyncTeX navigation">
+            <button
+              data-i18n
+              id="forwardSyncBtn"
+              class="sync-btn"
+              disabled
+              type="button"
+              title="Jump to PDF"
+              aria-label="Go to PDF"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
+            </button>
+            <button
+              data-i18n
+              id="reverseSyncBtn"
+              class="sync-btn"
+              type="button"
+              title="Jump to source"
+              aria-label="Go to source"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6" /></svg>
+            </button>
+          </div>
+        </div>
+        <section id="pdfPane" class="pdf-pane">
+          <div data-i18n id="toolbar" class="toolbar" role="toolbar" aria-label="TeXPane toolbar">
+            <div class="toolbar-group toolbar-start">
+              <button
+                data-i18n
+                id="compileBtn"
+                class="icon-btn build-btn"
+                disabled
+                type="button"
+                title="Compile"
+                aria-label="Compile"
+              >
+                <svg class="glyph glyph-play" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M8 5.2v13.6L19 12z" />
+                </svg>
+                <svg class="glyph glyph-stop" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6.5" y="6.5" width="11" height="11" rx="1.5" />
+                </svg>
+                <span data-i18n class="build-label">Compile</span>
+              </button>
+              <span
+                data-i18n
+                id="buildState"
+                class="build-state"
+                data-state="idle"
+                role="img"
+                aria-label="Ready"
+                title="Ready"
+              >
+                <svg class="st-stale" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="6" fill="currentColor" />
+                </svg>
+                <svg class="st-error" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 4 3.6 19h16.8z" />
+                  <path d="M12 9.4v4.4M12 16.3v.4" />
+                </svg>
+              </span>
+              <span data-i18n id="statusLabel" class="sr-only" role="status" aria-live="polite">Ready</span>
+              <span data-i18n id="fileLabel" class="sr-only" title="Current source file">TeX source</span>
+              <span id="workspaceLabel" class="sr-only"></span>
+              <span data-i18n id="cursorLabel" class="sr-only">Line 1, column 1</span>
+              <div data-i18n class="sync-compact" role="group" aria-label="SyncTeX navigation">
+                <button
+                  data-i18n
+                  id="forwardSyncCompactBtn"
+                  class="icon-btn"
+                  disabled
+                  type="button"
+                  title="Jump to PDF"
+                  aria-label="Go to PDF"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6" /></svg>
+                </button>
+                <button
+                  data-i18n
+                  id="reverseSyncCompactBtn"
+                  class="icon-btn"
+                  type="button"
+                  title="Jump to source"
+                  aria-label="Go to source"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6" /></svg>
+                </button>
+              </div>
+            </div>
+            <span class="spacer"></span>
+            <div class="toolbar-group toolbar-end">
+              <span data-i18n id="pageIndicator" class="page-indicator" aria-label="Current page / total pages"
+                >- / -</span
+              >
+              <button
+                data-i18n
+                id="zoomOutBtn"
+                type="button"
+                class="icon-btn"
+                title="Zoom out"
+                aria-label="Zoom out"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg>
+              </button>
+              <button
+                data-i18n
+                id="zoomLabel"
+                type="button"
+                class="zoom-label"
+                title="Reset to 100%"
+                aria-label="Zoom level. Click to reset to 100%."
+              >
+                100%
+              </button>
+              <button data-i18n id="zoomInBtn" type="button" class="icon-btn" title="Zoom in" aria-label="Zoom in">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14" /></svg>
+              </button>
+              <button
+                data-i18n
+                id="zoomFitBtn"
+                type="button"
+                class="icon-btn"
+                title="Fit to width"
+                aria-label="Fit to width"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 5v14M21 5v14M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3" />
+                </svg>
+              </button>
+              <button
+                data-i18n
+                id="refreshPdfBtn"
+                type="button"
+                class="icon-btn"
+                title="Reload the PDF at the current position"
+                aria-label="Refresh PDF"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7" /></svg>
+              </button>
+              <button
+                data-i18n
+                id="pdfOnlyBtn"
+                type="button"
+                class="icon-btn"
+                title="Show PDF only"
+                aria-label="PDF only"
+                aria-pressed="false"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM12 4v16" /></svg
+                ><span data-i18n class="sr-only">PDF only</span>
+              </button>
+            </div>
+          </div>
+          <div id="pdfContainer" class="pdf-container"></div>
+          <div id="pdfFallback" class="pdf-fallback" hidden></div>
+        </section>
+      </div>
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+    <script type="module" src="./editor.js"></script>
+  </body>
+</html>
