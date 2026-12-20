@@ -38,9 +38,13 @@ Orca opens `.tex` files in TeXPane by default. An explicit editor choice for a f
 - Drag the divider to resize the panes. In a narrow window or PDF-only view, look for the arrows in the toolbar.
 - Scroll to read. Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Pinch works when the host forwards the gesture. Click the percentage to restore 100% or use **Fit to width**.
 
+Try **→** on line 21 of the [example](../examples/texpane/main.tex). The PDF highlights the matching line below the title. See the split editor in [light](images/orca-editor-light.png) or [dark](images/orca-editor-dark.png) mode.
+
 ## Count words
 
 Expand **Word count** to see English words and Chinese characters in the body and abstract. Open **Category breakdown** for individual totals, including equations and citations, or **Section counts** to jump to a section. Use **Count settings** to change the scope or include headings, captions, references and appendices. The panel shows the active scope for a file or selection. When an information icon appears beside the refresh button, click it to review any limits or skipped content.
+
+See how the same example breaks down [by category](images/orca-panel-light.png) and [by section](images/orca-panel-dark.png) in the Orca sidebar.
 
 Project and file counts use saved content for the selected project. With **Selection** active, the editor counts the current selection on demand and returns only totals to the panel. The built-in counter works without compilation. A current BibTeX build supplies external references. Macros and dynamic includes can make counts approximate.
 

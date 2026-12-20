@@ -76,9 +76,9 @@ Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Click the zoom perc
 
 Both directions need a successful build with SyncTeX data and the `synctex` tool on the workspace host. If the PDF has changed since the last build, compile again and retry. Cross-file jumps open the target `.tex` file in VS Code at the matching line.
 
-![VS Code showing the showcase example LaTeX source and compiled PDF preview in separate editor groups, with SyncTeX highlighting between source and PDF](images/vscode-synctex.png)
+![VS Code with the TeXPane sidebar, main.tex and the corresponding line highlighted in the compiled PDF](images/vscode-synctex.png)
 
-The highlight links a source line to its PDF text. The highlighted paragraph describes Orca. In VS Code, run **TeXPane: Open Preview** after compiling.
+To try a jump across files, click **SyncTeX and project settings** in the outline, place the cursor in the equation and choose **Locate in PDF**. The [dark theme example](images/vscode-synctex-dark.png) shows the equation on page 2 with `02-sync.tex` open.
 
 ### Diagnostics
 
