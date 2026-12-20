@@ -67,16 +67,6 @@ def redact(text: str) -> str:
     return text.replace(TOKEN, "<redacted>").replace(quoted, "<redacted>")
 
 
-def find_chromium_override():
-    override = os.environ.get("TEXPANE_CHROMIUM")
-    if not override:
-        return None
-    path = Path(override)
-    if not path.is_file():
-        raise RuntimeError("TEXPANE_CHROMIUM does not point to a browser executable file")
-    return str(path)
-
-
 def setup_project(work: Path) -> Path:
     project = work / "paper"
     shutil.copytree(SHOWCASE, project)
@@ -139,11 +129,7 @@ def main() -> int:
         print("SERVER", base_url, "work", work)
 
         with sync_playwright() as pw:
-            launch_kwargs = {"headless": True, "args": ["--no-sandbox"]}
-            chromium_override = find_chromium_override()
-            if chromium_override:
-                launch_kwargs["executable_path"] = chromium_override
-            browser = pw.chromium.launch(**launch_kwargs)
+            browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
             context = browser.new_context(locale="en-US", viewport={"width": 1440, "height": 900}, device_scale_factor=1)
             context.add_init_script(FETCH_GATE_SCRIPT)
             page = context.new_page()
@@ -405,6 +391,7 @@ def main() -> int:
             first_rev = state["pdf"]["rev"]
             wait_pdf_rendered()
             assert page.locator(".pdf-page canvas").count() >= 1
+            assert not page.locator(".pdf-page[title], .pdf-hint, #pageIndicator[title]").count()
             page_text = page.locator("#pageIndicator").inner_text().strip()
             current_page, total_pages = (part.strip() for part in page_text.split("/"))
             assert current_page == "1" and total_pages == "2", page_text

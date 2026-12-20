@@ -6,6 +6,7 @@
         "scripts/*.mjs",
         "tests/browser/*.{js,mjs}",
         "tests/plugin/*.test.ts",
+        "tests/release/*.test.ts",
         "tests/vscode/*.test.ts",
         "plugin/*.test.mjs",
         "plugin/src/panel.tsx",
@@ -29,5 +30,5 @@
       "project": ["src/**/*.ts", "test/**/*.ts"]
     }
   },
-  "ignoreDependencies": ["orca", "vscode"]
+  "ignoreDependencies": ["orca"]
 }

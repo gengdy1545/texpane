@@ -20,7 +20,7 @@ function run(command) {
 await verifyLayout(target);
 run('validate');
 run('inspect');
-if (staged || process.argv.includes('--full') || process.env.TEXPANE_PLUGIN_CHECK === '1') {
+if (staged || process.argv.includes('--full')) {
   if (!staged) run('test');
   run('check');
 }

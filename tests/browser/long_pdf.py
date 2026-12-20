@@ -85,11 +85,7 @@ def main() -> int:
         print("SERVER", base, "work", work)
 
         with sync_playwright() as pw:
-            launch_kwargs = {"headless": True, "args": ["--no-sandbox"]}
-            override = os.environ.get("TEXPANE_CHROMIUM")
-            if override:
-                launch_kwargs["executable_path"] = override
-            browser = pw.chromium.launch(**launch_kwargs)
+            browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
             ctx = browser.new_context(viewport={"width": 1400, "height": 900}, device_scale_factor=1)
             page = ctx.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))

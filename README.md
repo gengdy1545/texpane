@@ -1,40 +1,34 @@
-<img src="plugin/icon.png" width="64" alt="">
-
 # TeXPane
 
-Write LaTeX with a live PDF beside your source. Compile locally or on a remote project host and jump between files and pages with SyncTeX. TeXPane runs as an Orca plugin, a VS Code extension and a standalone browser workspace.
+Write LaTeX beside its PDF in **Orca**, **VS Code** or a **browser**. Build on the machine that holds your project, jump between source and output with SyncTeX, and keep reading the last successful PDF while you fix a build.
 
-- **Install the published Orca plugin for local projects.** Download the [v0.1.0 ZIP](https://github.com/gengdy1545/texpane/releases/download/v0.1.0/texpane-0.1.0-orca.zip), verify it against [the release checksums](https://github.com/gengdy1545/texpane/releases/download/v0.1.0/SHA256SUMS) and [add the extracted folder in Orca](docs/getting-started.md#published-orca-plugin).
-- **Try 0.2.0 from source.** This version is in development. Follow the instructions for [Orca Desktop and managed SSH](docs/getting-started.md#orca-desktop), [VS Code](docs/vscode.md#install) or the [standalone browser workspace](docs/browser-workspace.md#install-the-server).
+[Get started](docs/getting-started.md) · [Project settings](docs/configuration.md) · [Remote workspaces](docs/remote-development.md) · [Changes](CHANGELOG.md) · [Security](SECURITY.md)
 
-![TeXPane showing the showcase example note beside its LaTeX source](plugin/screenshots/cover.png)
+![TeXPane in Orca with the example source and its compiled workflow diagram](plugin/screenshots/cover.png)
 
-TeXPane finds your main document, builds on save and keeps the last good PDF if a build fails. The outline, diagnostics and separate counts for English words and Chinese characters are available in each host.
+## Choose where to edit
 
-For a first build, copy the entire [showcase folder](examples/texpane), including `texpane-note.sty`, `sections/` and `figures/`. Open the copy as your project and compile `main.tex` with pdfLaTeX. You should see two pages.
-
-## Host requirements
-
-| Host | Requirements | Guides |
+| Host | Package | Where the tools run |
 | --- | --- | --- |
-| Orca Desktop | Orca Desktop 1.4.313 or later, TeXPane plugin and TeX for local projects. Remote projects also need OpenSSH on the desktop and TeX plus Node.js 24 or newer on the paired Linux host. | [Getting started](docs/getting-started.md#orca-desktop) · [Remote workspaces](docs/remote-development.md) |
-| VS Code | VS Code 1.150 or later and TeX on the workspace host. | [VS Code guide](docs/vscode.md) |
-| Browser workspace | Node.js 24 or newer and TeX on the project host, plus the server archive. | [Browser workspace](docs/browser-workspace.md) |
+| [Orca Desktop 1.4.313+](docs/getting-started.md#orca-desktop) | Orca ZIP or plugin folder | Local computer or [paired Linux workspace](docs/remote-development.md) with Node.js 22+ |
+| [VS Code 1.150+](docs/vscode.md) | VSIX | Local or Remote SSH extension host. VS Code supplies the runtime. |
+| [Browser](docs/browser-workspace.md) | Server ZIP | Project host with Node.js 22+. Use an SSH tunnel for remote access. |
 
-The [user guide](docs/user-guide.md) and [configuration](docs/configuration.md) cover the shared editor controls.
+Find packages and checksums under [Releases](https://github.com/gengdy1545/texpane/releases). For a version still marked **Unreleased** in the [change log](CHANGELOG.md), [build from source](docs/getting-started.md#build-from-source) or use a verified candidate. The version tag contains the installable Orca plugin. Use the source link in the release notes for the full checkout.
 
-[Report a problem](https://github.com/gengdy1545/texpane/issues/new?template=bug_report.md) with a small example and the first error after removing private details. Use [private reporting](SECURITY.md) for security concerns.
+## Build your first PDF
 
-## Packages
+1. Install a TeX distribution with `latexmk`, SyncTeX and pdfLaTeX on the project host. XeLaTeX and LuaLaTeX are also supported.
+2. Copy the whole [example project](examples/texpane), including its style file, sections and figures. Open the copy and select `main.tex`.
+3. Review the project, enable compilation and choose **Compile**. The example produces two pages. Double-click **Quick start** in the PDF to open the included section in the editor.
 
-A local 0.2.0 candidate build produces three archives with `SHA256SUMS`.
+TeX can read files available to your account. **Enable compilation only for projects you trust.** Each host keeps [settings and build output](docs/configuration.md) outside the source tree by default.
 
-- `texpane-0.2.0-orca.zip` contains the Orca plugin distribution tree.
-- `texpane-0.2.0-server.zip` contains the standalone loopback server and offline browser workspace for a project host.
-- `texpane-0.2.0.vsix` contains the VS Code extension for local and Remote SSH workspaces.
+## Explore the project
 
-Verify the candidate archives against `SHA256SUMS` with `sha256sum -c SHA256SUMS`, or `shasum -a 256 -c SHA256SUMS` on macOS. Each host guide includes a single-package check for its archive.
+- [Orca user guide](docs/user-guide.md) covers project selection, the outline, bilingual counts and navigation.
+- [VS Code commands](docs/vscode.md#open-a-project-and-build) include project switching, preview and diagnostics.
+- [Browser setup](docs/browser-workspace.md#start-the-server) covers local launch, port forwarding and shutdown.
+- [Architecture](docs/architecture.md), [development and tests](docs/development.md) and [contributing](CONTRIBUTING.md) describe the shared engine and host adapters.
 
-Workspace Trust and compilation consent are separate in VS Code. TeXPane is disabled in Restricted Mode, and compilation stays off per project until you confirm it. Orca and the browser workspace keep their own per-project compilation switch.
-
-[Getting started](docs/getting-started.md) · [User guide](docs/user-guide.md) · [Configuration](docs/configuration.md) · [VS Code](docs/vscode.md) · [Remote workspaces](docs/remote-development.md) · [Browser workspace](docs/browser-workspace.md) · [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[MIT license](LICENSE) · [Report a bug](https://github.com/gengdy1545/texpane/issues/new/choose) · [Report a vulnerability privately](SECURITY.md#reporting-a-vulnerability)

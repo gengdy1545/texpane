@@ -30,6 +30,7 @@
     "plugin/src/**/*.ts",
     "plugin/src/**/*.tsx",
     "tests/plugin/**/*.ts",
+    "tests/release/**/*.ts",
     "tests/helpers/**/*.ts",
     "vscode/src/**/*.ts",
     "tests/vscode/**/*.ts"

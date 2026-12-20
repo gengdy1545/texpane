@@ -83,7 +83,7 @@ async function main() {
 
     const server = path.join(extracted, 'server/texpane-server.mjs');
     child = spawn(
-      process.execPath,
+      process.env.TEXPANE_TEST_SERVER_NODE || process.execPath,
       [server, '--project', project, '--state-dir', stateDir, '--port', '0', '--no-watch', '--json'],
       { cwd: work, stdio: ['ignore', 'pipe', 'pipe'] }
     );

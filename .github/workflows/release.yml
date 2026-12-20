@@ -17,54 +17,13 @@ concurrency:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
-  package:
-    needs: checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      plugin_checksum: ${{ steps.package.outputs.plugin_checksum }}
-      server_checksum: ${{ steps.package.outputs.server_checksum }}
-      vsix_checksum: ${{ steps.package.outputs.vsix_checksum }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit
-      - run: bash scripts/ci-orca.sh
-      - run: npm run plugin:stage
-      - run: node scripts/validate-plugin.mjs --staged
-      - name: Check version and verify the extracted archives
-        id: package
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          node scripts/prepare-release.mjs "$TAG"
-          node scripts/check-server-package.mjs
-          node scripts/check-vscode-package.mjs --release
-          cd dist/release
-          test "$(wc -l < SHA256SUMS)" -eq 3
-          sha256sum -c SHA256SUMS
-          plugin_checksum="$(awk '$2 ~ /-orca\.zip$/ { print $1 }' SHA256SUMS)"
-          server_checksum="$(awk '$2 ~ /-server\.zip$/ { print $1 }' SHA256SUMS)"
-          vsix_checksum="$(awk '$2 ~ /\.vsix$/ { print $1 }' SHA256SUMS)"
-          test -n "$plugin_checksum" && test -n "$server_checksum" && test -n "$vsix_checksum"
-          echo "plugin_checksum=$plugin_checksum" >> "$GITHUB_OUTPUT"
-          echo "server_checksum=$server_checksum" >> "$GITHUB_OUTPUT"
-          echo "vsix_checksum=$vsix_checksum" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: texpane-candidate-${{ github.sha }}
-          path: dist/release/
-          if-no-files-found: error
-          retention-days: 14
+    with:
+      retain_candidate: true
+      release_tag: ${{ inputs.tag }}
 
   publish:
     if: inputs.tag != '' && github.ref == 'refs/heads/master' && github.repository == 'gengdy1545/texpane'
-    needs: package
+    needs: checks
     permissions:
       actions: read
       contents: write
@@ -76,51 +35,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          PLUGIN_CHECKSUM: ${{ needs.package.outputs.plugin_checksum }}
-          SERVER_CHECKSUM: ${{ needs.package.outputs.server_checksum }}
-          VSIX_CHECKSUM: ${{ needs.package.outputs.vsix_checksum }}
+          CANDIDATE_NAME: ${{ needs.checks.outputs.candidate_name }}
+          METADATA_CHECKSUM: ${{ needs.checks.outputs.metadata_checksum }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh run download "$GITHUB_RUN_ID" -n "texpane-candidate-$GITHUB_SHA"
+          test -n "$CANDIDATE_NAME" && test -n "$METADATA_CHECKSUM"
+          gh run download "$GITHUB_RUN_ID" -n "$CANDIDATE_NAME"
           zip="texpane-${TAG#v}-orca.zip"
           server_zip="texpane-${TAG#v}-server.zip"
           vsix="texpane-${TAG#v}.vsix"
-          printf '%s  %s\n' "$PLUGIN_CHECKSUM" "$zip" | sha256sum -c -
-          printf '%s  %s\n' "$SERVER_CHECKSUM" "$server_zip" | sha256sum -c -
-          printf '%s  %s\n' "$VSIX_CHECKSUM" "$vsix" | sha256sum -c -
-          test "$(wc -l < SHA256SUMS)" -eq 3
+          test "$(sha256sum SHA256SUMS NOTES.md | sha256sum | cut -d' ' -f1)" = "$METADATA_CHECKSUM"
           sha256sum -c SHA256SUMS
           unzip -q "$zip" -d plugin
           test "$(jq -r .version plugin/orca-plugin.json)" = "${TAG#v}"
-          unzip -q "$server_zip" -d server-package
-          test -x server-package/server/texpane-server.mjs
-          test -s server-package/web/index.html
-          test -s server-package/web/app.js
-          test -s server-package/web/app.css
-          test -s server-package/web/pdf.worker.min.mjs
-          test -s server-package/web/pdf-assets/cmaps/LICENSE
-          test -s server-package/web/pdf-assets/standard_fonts/LICENSE_FOXIT
-          test -s server-package/web/pdf-assets/standard_fonts/LICENSE_LIBERATION
-          test -s server-package/LICENSE
-          test -s server-package/THIRD_PARTY_NOTICES.txt
-          unzip -q "$vsix" -d vsix-package
-          test "$(jq -r .publisher vsix-package/extension/package.json)" = "gengdy1545"
-          test "$(jq -r .name vsix-package/extension/package.json)" = "texpane"
-          test "$(jq -r .version vsix-package/extension/package.json)" = "${TAG#v}"
-          test -s vsix-package/extension/package.nls.json
-          test -s vsix-package/extension/package.nls.zh-cn.json
-          test -s vsix-package/extension/readme.md
-          test -s vsix-package/extension/LICENSE.txt
-          test -s vsix-package/extension/THIRD_PARTY_NOTICES.txt
-          test -s vsix-package/extension/icon.png
-          test -s vsix-package/extension/dist/extension.cjs
-          test -s vsix-package/extension/dist/preview.js
-          test -s vsix-package/extension/dist/preview.css
-          test -s vsix-package/extension.vsixmanifest
-          test -s vsix-package/'[Content_Types].xml'
-          test "$(find vsix-package -type f | wc -l)" -eq 12
-          test "$(find vsix-package -type l | wc -l)" -eq 0
           test "$(gh api "repos/$GH_REPO/commits/master" --jq .sha)" = "$GITHUB_SHA"
 
           # Keep the distribution tree off master. Never move an existing tag.

@@ -593,11 +593,7 @@ def run_flow(work: Path, project: Path, shots: Path, host: HostClient, server_in
     summary: dict = {}
 
     with sync_playwright() as pw:
-        launch_kwargs = {"headless": True, "args": ["--no-sandbox"]}
-        chromium_override = os.environ.get("TEXPANE_CHROMIUM")
-        if chromium_override:
-            launch_kwargs["executable_path"] = chromium_override
-        browser = pw.chromium.launch(**launch_kwargs)
+        browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
         context = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
         try:
             # ---- 1. initial unavailable remote editor (listed workspace, disconnected) ----

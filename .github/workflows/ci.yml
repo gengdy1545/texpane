@@ -5,6 +5,21 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      coverage:
+        type: boolean
+        default: false
+      retain_candidate:
+        type: boolean
+        default: false
+      release_tag:
+        type: string
+        default: ''
+    outputs:
+      candidate_name:
+        value: ${{ jobs.integration.outputs.candidate_name }}
+      metadata_checksum:
+        value: ${{ jobs.integration.outputs.metadata_checksum }}
 
 permissions:
   contents: read
@@ -15,7 +30,7 @@ concurrency:
 
 jobs:
   source:
-    name: Code quality and build
+    name: Code, documentation and workflows
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -27,12 +42,8 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit
-      - run: npm run lint
-      - run: npm run format:check
-      - run: npm run check:unused
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm run plugin:stage
+      - run: bash scripts/ci-actionlint.sh
+      - run: npm run check
 
   unit:
     name: Unit tests on ${{ matrix.os }}
@@ -46,38 +57,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Run the packaged server under the minimum major as well as the build runtime.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: echo "TEXPANE_TEST_SERVER_NODE=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit
-      - run: npm run test:unit
-
-  vscode:
-    name: VS Code extension package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run unit tests
+        env:
+          COVERAGE: ${{ inputs.coverage && runner.os == 'Linux' }}
+        run: |
+          if [[ "$COVERAGE" == true ]]; then
+            npm run test:unit -- --coverage
+          else
+            npm run test:unit
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.coverage && runner.os == 'Linux'
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci --ignore-scripts --no-audit
-      - run: npm run typecheck
-      - run: npm run package:vscode
-      - run: npm run check:vscode
-      - run: npm run test:vscode
+          name: coverage-node-24-${{ github.run_attempt }}
+          path: coverage/
+          if-no-files-found: error
+          retention-days: 14
 
   integration:
-    name: TeX, Orca and Chromium
+    name: TeX, Orca, Chromium and release packages
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      TEXPANE_REQUIRE_TEX: '1'
-      TEXPANE_PLUGIN_CHECK: '1'
+    outputs:
+      candidate_name: ${{ steps.candidate.outputs.candidate_name }}
+      metadata_checksum: ${{ steps.candidate.outputs.metadata_checksum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +100,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/fixtures"
           echo "TMPDIR=$RUNNER_TEMP/fixtures" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: echo "TEXPANE_TEST_SERVER_NODE=$(command -v node)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -120,12 +139,31 @@ jobs:
           key: chromium-${{ runner.os }}-${{ hashFiles('tests/browser/requirements.txt') }}
       - run: python -m playwright install --with-deps --only-shell chromium
       - run: npm run build
-      - run: npm run plugin:stage
+      - name: Build and verify all release packages
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          npm run release:package -- "$RELEASE_TAG"
+          npm run release:verify
       - run: node benchmarks/project.mjs --check
       - run: npm run test:orca
-      - run: node scripts/validate-plugin.mjs --staged
       - run: npm run test:integration
       - run: npm run test:e2e
+      - name: Bind the checksums and notes to this build
+        id: candidate
+        if: inputs.retain_candidate
+        working-directory: dist/release
+        run: |
+          digest="$(sha256sum SHA256SUMS NOTES.md | sha256sum | cut -d' ' -f1)"
+          echo "candidate_name=texpane-candidate-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "metadata_checksum=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.retain_candidate
+        with:
+          name: ${{ steps.candidate.outputs.candidate_name }}
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 14
       - name: Keep browser screenshots on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

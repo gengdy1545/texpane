@@ -5,7 +5,8 @@ Use Node.js 24 and npm. CI exercises macOS and Linux. Install TeX Live with late
 The [showcase project](../examples/texpane) also needs TeX Gyre Pagella, TeX Gyre Heros, Pagella Math and Latin Modern. On Ubuntu 24.04, install `tex-gyre`, `fonts-texgyre`, `fonts-texgyre-math`, `lmodern` and `fonts-lmodern` alongside TeX Live. The isolated Chinese XeLaTeX tests need `ctex` and the Fandol fonts from `texlive-lang-chinese`. The [integration job](../.github/workflows/ci.yml) checks the font files with `kpsewhich` before compiling.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
+npm run check
 npm run build
 npm run plugin:stage
 npm run test:unit
@@ -17,47 +18,57 @@ The browser tests need Python 3.12 or newer, Chromium and either Poppler (`pdfin
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r tests/browser/requirements.txt
-python -m playwright install --only-shell chromium
+PLAYWRIGHT_BROWSERS_PATH="$PWD/.venv/ms-playwright" python -m playwright install --only-shell chromium
 npm run release:check
 ```
 
-If Poppler is unavailable, install PyMuPDF in the virtual environment. To use another browser binary set `TEXPANE_CHROMIUM`. To use another Python environment set `TEXPANE_PYTHON`.
+If Poppler is unavailable, install PyMuPDF in the virtual environment. The browser and benchmark commands use `.venv/bin/python` when present. Set `TEXPANE_PYTHON` to override it.
+
+The runner checks that Chromium can deliver animation frames before opening a project. If that check fails, set `TEXPANE_CHROMIUM` to a working browser executable. Use `PLAYWRIGHT_BROWSERS_PATH` to select a Playwright cache. With neither variable set, the runner checks for an optional local executable or symlink at `.venv/bin/chromium`, then the project cache at `.venv/ms-playwright`, then Playwright's default cache. CI uses the pinned Playwright download.
+
+## Test commands
 
 | Command | Scope |
 | --- | --- |
-| `npm run dev` | Watch browser scripts and styles. Run `npm start -- --project /path/to/project` in a second terminal after a build. |
-| `npm run lint`, `npm run format:check`, `npm run typecheck` | Static analysis, formatting and strict TypeScript checks. |
-| `npm run check:unused` | Detect unused files and packages, missing dependencies and unresolved imports. |
-| `npm run test:unit` | Core, shared editor, worker, server and VS Code tests with stand-ins for TeX. |
-| `npm run build:vscode` | Build the VS Code extension host and webview bundles into `vscode/dist/`. |
-| `npm run package:vscode` | Build, stage and package the VSIX into `dist/release/texpane-X.Y.Z.vsix`. |
-| `npm run check:vscode` | Verify the VSIX layout, manifest, catalogs, notices and checksum entry. |
-| `npm run test:vscode` | VS Code packaging and host unit tests. |
-| `npm run test:integration` | Real PDF generation and SyncTeX on the showcase project and isolated generated fixtures, including Chinese XeLaTeX CJK and specialized edge cases. |
-| `npm run test:orca` | Validate and inspect the built development plugin, run the host test kit and check its surfaces. |
-| `npm run test:e2e` | Chromium and PDF flows using the built server and a simulated Orca bridge. |
-| `npm run verify` | Static checks, application build, Vitest, plugin packaging and Orca validation. |
-| `npm run release:check` | Full local verification including the staged directory, VS Code package checks and browser flows. No publishing. |
+| `npm run check` | ESLint, Prettier, unused files, exports and dependencies, TypeScript, documentation links and listing assets |
+| `npm run test:unit` | Core, editor, worker, server, VS Code and release tests with simulated TeX tools |
+| `npm run test:integration` | Real TeX builds, bibliography, fonts, SyncTeX and Chinese XeLaTeX fixtures |
+| `npm run test:orca` | Validate, inspect, test and check the development plugin after `npm run plugin:package` |
+| `npm run test:vscode` | Extension host behavior, workspace isolation, the preview and VSIX packaging |
+| `npm run test:e2e` | Chromium and PDF checks after `npm run build` and `npm run plugin:package` |
+| `npm run verify` | Static checks, local builds, Vitest and Orca test kit |
+| `npm run release:package` | Build the Orca ZIP, standalone server ZIP and VSIX plus notes and checksums under `dist/release/` |
+| `npm run release:verify` | Verify the three checksums, staged Orca plugin, extracted server and packaged VSIX |
+| `npm run release:check` | Full local rehearsal including real TeX, packaging, Orca, Chromium and performance checks |
 
-Use `npm run format` to apply Prettier. Rebuild after editing plugin code. The test kit and Chromium bridge cannot verify desktop permissions, native input or workspace switching. Prettier ignores Markdown files, so check rendered structure, headings and links directly for documentation changes. See [architecture](architecture.md) for the host boundaries and [benchmarks](../benchmarks/README.md) for repeatable measurements.
+Set `TEXPANE_TEST_SERVER_NODE` to an absolute Node.js 22 executable to exercise the minimum supported server runtime while building with Node.js 24. To run one test file, use `npx vitest run tests/release/package.test.ts`. Use `npm run format` for Prettier and [benchmarks](../benchmarks/README.md) for repeatable measurements.
+
+For the browser development loop, run `npm run build` once and `npm run dev` to watch the frontend. Run `npm start -- --project /path/to/project` in a second terminal.
+
+## Timing Orca workspace switches
+
+Build a diagnostic copy with `TEXPANE_TRACE_FOCUS=1 npm run plugin:stage`. After loading that build, switch between two known local workspaces and an already connected remote workspace. Filter the plugin logs for `[texpane.focus]`. The worker records the focus event, delay until a panel request, inventory lookup, remaining validation time and state retrieval in milliseconds. The component test runner also prints the panel request start, reply and state application times. These timings exclude the time before Orca sends the event and the final screen paint. Use the UI to measure those separately.
+
+The trace omits workspace identifiers, paths, host names and project content. A normal `npm run plugin:stage` rebuilds with tracing disabled.
 
 ## Project isolation checks
 
 - **Core and host tests** use temporary project trees, delayed saves and simulated TeX tools. The Windows executable test simulates the Windows PATH and suffix rules on the test runner.
 - **Browser tests** start two loopback servers in one Chromium profile. They alternate saves, sign out of one project and reload the other. Real TeX builds exercise both SyncTeX directions and a late response after a rebuild. The conflict test supplies a fixed reverse lookup to isolate the file switch.
-- **Orca tests** run the built worker and editor with a simulated host. Switch to another project with an identical `main.tex` and back. Check that the original tab loses its build controls and PDF while the other project is selected. Verify native SSH cancellation and idle recovery separately on desktop.
+- **Orca tests** run the built worker and editor with a simulated host. Switch to another project with an identical `main.tex` and back. Check that the original tab loses its build controls and PDF while the other project is selected. Verify native SSH cancellation and background workspace recovery separately on desktop.
 - **VS Code desktop** checks need an isolated profile. Open two trusted sample folders, enable compilation in both, set one to **On save** and the other to **Manual**, hide the sidebar and reload the window. Save one edit per folder before invoking any TeXPane command. Only the first folder should build, exactly once.
 
 ## CI and release checks
 
-Each push and pull request runs static checks, macOS and Linux unit tests, VS Code extension packaging and tests, source read limits, TeX integration, Orca CLI checks and Chromium checks. The weekly workflow adds dependency audit, coverage, a clean offline rebuild and a reproducible VSIX comparison. Scheduled and manual workflows need to be on the default branch.
+[CI](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The source job includes actionlint. macOS and Linux run the unit suite. Linux also builds the actual packages, starts the extracted server on Node.js 22 and runs TeX, the Orca test kit, Chromium and benchmark checks. [Weekly quality checks](../.github/workflows/quality.yml) add coverage, a dependency audit and a second build from an offline install in another time zone.
 
-Before shipping a build, run these checks from a clean commit.
+Before tagging a release, use a clean checkout and a disposable copy of the [example](../examples/texpane).
 
-1. Run `npm ci`, `npm run check:unused`, `npm audit` and `npm run release:check`. Check versions, the change log, PDF.js changes, font licenses and bundled notices.
-2. Install `dist/orca-plugin` in Orca Desktop. Review permissions. Open a copy of the [showcase example](../examples/texpane). Test both themes, narrow layouts, saves, conflicts, cancellation, error recovery, navigation and reopening files. Test project discovery in a workspace with one root project, one nested project, several nested projects and no project; check the **Project** menu, **Choose main file**, **Scan again** and the truncated-scan warning. For a workspace without a detected main, select a readable `.tex` file and confirm its parent becomes the project without enabling compilation. Confirm automatic selection happens only for exactly one project in a complete scan. Confirm changing the selected project switches the main file, outline, word counts, diagnostics and compilation settings, and that selecting a project never trusts it or enables compilation. Open **Main file** with a single detected root, use **Choose another .tex file…** and then **Restore automatic selection**. Confirm the picker excludes other projects. Switch sidebars ten times and visit another workspace before returning. Check the SSH process IDs, selected project, PDF revision and compilation consent. Confirm the other workspace never shows the first workspace’s data. Check physical trackpad input and remote workspace connection separately, including managed SSH on a paired Linux environment. Check the remote panel screenshot against the current interface. The plugin package embeds the managed launcher and server payload from the checkout. Confirm packaging rejects inputs outside the checkout and mismatched assets.
-3. Install the VSIX in VS Code 1.150 or later locally and in a Remote SSH window, then run the checks in [VS Code extension checks](#vs-code-extension-checks).
-4. Use `## X.Y.Z (Unreleased)` in `CHANGELOG.md` during development. For a local candidate, omit the tag when running `node scripts/prepare-release.mjs`. Tagged builds require the plain version heading. Before publishing, remove ` (Unreleased)` and align all workspace versions with the manifest. Stage the plugin with `node scripts/stage-plugin.mjs` if needed, then run `node scripts/prepare-release.mjs vX.Y.Z` with Info-ZIP's `zip` and `unzip` installed. It builds the standalone server and web workspace and the VSIX from the checkout and writes `texpane-X.Y.Z-orca.zip`, `texpane-X.Y.Z-server.zip`, `texpane-X.Y.Z.vsix`, `SHA256SUMS` and `NOTES.md` in `dist/release`. Release builds reject bundle inputs outside the checkout and generated files containing local machine paths. Check all three extracted archives, notes and checksums, and confirm `SHA256SUMS` contains all three archives. Run the command twice on the same commit and confirm `SHA256SUMS` is unchanged. Run `node scripts/check-server-package.mjs` to validate the extracted server with a synthetic project and `node scripts/check-vscode-package.mjs` to validate the VSIX.
+1. Align package versions, lockfile and manifests. Update both change logs, download names and notices. Keep the root heading marked `(Unreleased)` until the candidate passes review.
+2. Run `npm ci --ignore-scripts`, `npm audit --audit-level=high` and `npm run release:check`. Review bundled font licenses and PDF.js changes.
+3. Load `dist/orca-plugin` in Orca. Check permission prompts, light and dark themes, narrow panes, trackpad zoom, conflict recovery, cancellation and reopening files.
+4. Check one project, multiple projects, a nested project and a workspace without a main file. Verify that changing the selection updates the outline, counts and diagnostics while preserving each project's compilation consent.
+5. Switch sidebars and workspaces repeatedly. Check project selection, PDF revision, SSH process reuse and isolation of errors between workspaces. Follow the remote and VS Code checks below.
 
 ## Remote workspace checks
 
@@ -95,24 +106,21 @@ To exercise the browser workspace on another computer, run the same-port SSH tun
 
 ## VS Code extension checks
 
-The VS Code extension uses the same Node.js 24 toolchain. `npm run build:vscode` bundles the extension host into `vscode/dist/extension.cjs` (CommonJS for Node, with `vscode` external) and the preview webview into `vscode/dist/preview.js` (browser IIFE with PDF.js, embedded CMaps and standard fonts, and an interpreter-only PDF.js CSP patch), copies `preview.css`, then writes `THIRD_PARTY_NOTICES.txt`. The PDF.js CSP patch and asset embedding are shared with the Orca editor build through `scripts/pdfjs-build.mjs`. The build fails if PDF.js gains another `new Function` call site or if generated files contain machine paths.
+Run `npm run package:vscode` and `npm run check:vscode` for a standalone VSIX. The build bundles a CommonJS host, PDF.js webview and offline fonts. The packaging script compares the allowlist, `.vscodeignore`, official `vsce ls` output and extracted archive. It checks identity, localization, documentation, licenses and command icons. The full release check also verifies SHA-256.
 
-`npm run package:vscode` stages the explicit allowlist defined in `scripts/vscode-layout.mjs` into `dist/vscode-stage`. It passes the `vscode/.vscodeignore` filter to `@vscode/vsce` with `--ignoreFile` so the listing and package steps match that allowlist, and it fails if `vsce ls` differs. Packaging uses `SOURCE_DATE_EPOCH` from `HEAD`, verifies the VSIX entries, manifest, NLS catalogs and notices, and writes `dist/release/texpane-X.Y.Z.vsix` with its SHA-256 digest. The VSIX ships only metadata, README, LICENSE, third-party notices, icon and built `dist/` files. `npm run check:vscode` validates the standalone archive and warns if an existing checksum differs. For a release, run `node scripts/check-vscode-package.mjs --release` to require a matching entry in `SHA256SUMS`. The `vscode` CI job checks types, builds and verifies the package, and runs tests. The weekly quality workflow builds the VSIX twice and compares the bytes.
-
-Manual signoff covers installing the VSIX in VS Code 1.150 or later locally and in a Remote SSH window. Use a temporary copy of the [showcase example](../examples/texpane) for both the local and Remote SSH checks: confirm TeXPane is disabled in Restricted Mode, trusting the workspace is required, and compilation stays off until you confirm **TeXPane: Toggle Compilation**. Run **TeXPane: Compile** and **TeXPane: Open Preview**, then check preview, diagnostics, the **LaTeX Outline** view (run **View: Open View** and choose **LaTeX Outline** if it is hidden), word counts, two-way SyncTeX and coexistence with LaTeX Workshop. Confirm local and Remote SSH settings and consent stay separate. Check Simplified Chinese interface text and Chinese XeLaTeX CJK rendering separately with a generated temporary `ctex`/Fandol project, not a second showcase. Use temporary project and state directories. The browser tests cannot cover VS Code workspace trust, Remote SSH or the extension host.
+Install the VSIX in an isolated local profile and in a Remote SSH window. Check Restricted Mode, per-project compilation consent, native source editing, **Open Preview**, compile and stop, diagnostics, **Outline**, word counts and both directions of SyncTeX. Check a second project and confirm its settings stay separate. Test Simplified Chinese text and a temporary XeLaTeX project with Fandol fonts. Check coexistence with LaTeX Workshop. Record desktop results separately from simulated host tests.
 
 ## Publish a GitHub release
 
-Run **Actions → Publish Release** on `master`. Leave the tag blank for a read-only rehearsal. The workflow runs CI, validates the distribution with Orca, builds the Orca plugin, server and VSIX archives and verifies all three extracted archives and checksums. The package job also runs the extracted server health and protocol check with a synthetic project and the VSIX package check. Download the candidate from the workflow run to test it.
-
-To publish, enter the exact tag, such as `v0.2.0`. A separate job checks the current head of `master`, verifies all three candidate checksums from the package job and extracts all three archives. It pushes an annotated tag on an Orca plugin distribution commit and attaches the two ZIPs, the VSIX and `SHA256SUMS` to the release. The tag contains only the runnable Orca plugin at its root, and full sources and documentation stay on `master`. The server ZIP and VSIX are separate release assets. The release notes link to the source commit. The job never moves an existing tag. If publishing stops after the push, verify the remote tag against the candidate before completing the release with `gh release create --verify-tag`.
-
-The release workflow does not publish to the VS Code Marketplace, and it does not submit the plugin to a community directory or change repository topics. Test a fresh install from the tag and from the VSIX.
+1. Run **Actions → Publish Release** on `master` with the tag blank. Download the candidate artifact and review the three packages, `SHA256SUMS` and `NOTES.md`. This rehearsal has read-only repository permissions.
+2. After sign-off, change the root heading to `## X.Y.Z` and merge it. Run the same workflow with the matching `vX.Y.Z` tag. CI rebuilds and checks the final source revision. A missing, duplicate, empty or unreleased section blocks publication.
+3. The write-enabled job downloads that run's verified candidate, checks the notes and checksum manifest, validates all three hashes and confirms the current head of `master`. It creates an annotated tag containing the runnable Orca tree and attaches the two ZIPs, VSIX and checksums to a GitHub release. The release notes link to the source commit.
+4. Verify a fresh installation from the tag and from the VSIX. If publication stopped after the tag push, compare the remote tag to the candidate before completing the release with `gh release create --verify-tag`. Never move a published tag.
 
 ### VS Code Marketplace
 
-The release workflow has no `vsce publish` or login step. Marketplace publication requires separate approval. After approval, use the exact checksummed `texpane-X.Y.Z.vsix` from the GitHub release. Sign in to the [VS Marketplace Manage Publishers](https://marketplace.visualstudio.com/manage/publishers/gengdy1545) page for the registered `gengdy1545` publisher, upload that VSIX, and confirm the extension identity `gengdy1545.texpane`, the version and the public listing. See [Publishing extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) for the Marketplace publishing process.
+Publish the exact verified VSIX separately under the [Marketplace publisher account](https://marketplace.visualstudio.com/manage/publishers). Confirm access to `gengdy1545`, the extension ID `gengdy1545.texpane`, version, icon, description and listing links before submitting. Follow the [publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension) and [manifest reference](https://code.visualstudio.com/api/references/extension-manifest).
 
 ### Orca plugin directory
 
-The GitHub release is the Orca distribution artifact. Keep the existing `orca-plugin` repository topic so the community directory can validate the plugin automatically. Automatic community validation is separate from official Orca-team review and publication, which require the Orca team's own review and action. See the [directory requirements](https://orca.dev/plugins/add) and [listing policy](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-listing-policy.md).
+Confirm the public repository has the `orca-plugin` topic and the tagged commit has the v2 manifest at its root, matching publisher, repository, version, license, icon, cover and screenshots. Review the [directory requirements](https://orca.dev/plugins/add) and [listing policy](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-listing-policy.md). The GitHub workflow leaves repository topics and directory submission to the maintainer.
