@@ -71,9 +71,14 @@ describe('preview HTML and CSP', () => {
     expect(html).toContain('id="refreshPdfBtn"');
     expect(html).toContain('id="pdfContainer"');
     expect(html).toContain('aria-label="Go to source"');
+    expect(html).toContain('<span>Go to source</span>');
     expect(html).toContain('title="Reload the PDF at the current position"');
     expect(html).toContain('role="status" aria-live="polite"');
-    expect(html).toContain('role="alert"');
+    expect(html).toContain('id="compileBtn"');
+    expect(html).toContain('aria-label="Compile"');
+    expect(html).toContain('id="notice"');
+    expect(html).not.toContain('id="banner"');
+    expect(html.indexOf('id="compileBtn"')).toBeLessThan(html.indexOf('id="goToSourceBtn"'));
   });
 
   it('renders Simplified Chinese copy and language metadata for zh-CN and zh-Hans', () => {
@@ -83,6 +88,8 @@ describe('preview HTML and CSP', () => {
       expect(html).toContain('<body data-locale="zh-CN">');
       expect(html).toContain('aria-label="PDF 预览工具栏"');
       expect(html).toContain('aria-label="定位源码"');
+      expect(html).toContain('aria-label="编译"');
+      expect(html).toContain('<span>定位源码</span>');
       expect(html).toContain('aria-label="放大"');
       expect(html).toContain('aria-label="缩小"');
       expect(html).toContain('aria-label="适应预览宽度"');
@@ -94,6 +101,7 @@ describe('preview HTML and CSP', () => {
       expect(html).toContain('<html lang="en">');
       expect(html).toContain('<body data-locale="en">');
       expect(html).toContain('aria-label="Go to source"');
+      expect(html).toContain('<span>Go to source</span>');
       expect(html).toContain('<title>TeXPane PDF preview</title>');
     }
   });

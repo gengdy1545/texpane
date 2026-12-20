@@ -4,6 +4,26 @@ import { resolveUiLocale } from '../../packages/editor/src/locale.js';
 /** UI strings for the VS Code host. Unsupported locales fall back to English. */
 export interface HostMessages {
   outputChannelName: string;
+  sidebar: {
+    mainFile: string;
+    diagnostics: string;
+    engine: string;
+    compileMode: string;
+    chooseProject: string;
+    scope: string;
+    selection: string;
+    noSelection: string;
+    oversizedSelection: string;
+    categories: string;
+    categoryPicker: string;
+    sections: string;
+    wordTotal: string;
+    charTotal: string;
+    noProblems: string;
+    noSource: string;
+    untitled: string;
+    counting: string;
+  };
   // Workspace trust and project resolution
   trustRequired: string;
   noProject: string;
@@ -79,6 +99,26 @@ const CHINESE_NOTICES: Record<string, string> = {
 };
 
 const ENGLISH: HostMessages = {
+  sidebar: {
+    mainFile: 'Main file',
+    diagnostics: 'Diagnostics',
+    engine: 'Engine',
+    compileMode: 'Mode',
+    chooseProject: 'Select project',
+    scope: 'Scope',
+    selection: 'Selection',
+    noSelection: 'Select text in a .tex file',
+    oversizedSelection: 'Select a smaller range',
+    categories: 'Category breakdown',
+    categoryPicker: 'Choose categories to count',
+    sections: 'Section counts',
+    wordTotal: 'English words',
+    charTotal: 'Chinese characters',
+    noProblems: 'No diagnostics',
+    noSource: 'No LaTeX project found',
+    untitled: 'Untitled',
+    counting: 'Counting…'
+  },
   outputChannelName: 'TeXPane',
   trustRequired: 'TeXPane requires a trusted workspace. Trust this workspace to use TeXPane.',
   noProject: 'No TeXPane project is open in this workspace.',
@@ -154,6 +194,26 @@ const ENGLISH: HostMessages = {
 };
 
 const CHINESE: HostMessages = {
+  sidebar: {
+    mainFile: '主文件',
+    diagnostics: '诊断',
+    engine: '编译引擎',
+    compileMode: '编译时机',
+    chooseProject: '选择项目',
+    scope: '统计范围',
+    selection: '选区',
+    noSelection: '请在 .tex 文件中选择文本',
+    oversizedSelection: '选区过大，请缩小范围',
+    categories: '分类明细',
+    categoryPicker: '选择计入统计的分类',
+    sections: '分节统计',
+    wordTotal: '英文单词',
+    charTotal: '中文字符',
+    noProblems: '暂无诊断',
+    noSource: '未找到 LaTeX 项目',
+    untitled: '无标题',
+    counting: '统计中…'
+  },
   outputChannelName: 'TeXPane',
   trustRequired: 'TeXPane 需要受信任的工作区。请信任此工作区后再使用 TeXPane。',
   noProject: '此工作区中没有打开的 TeXPane 项目。',

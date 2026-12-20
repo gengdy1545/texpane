@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   PreviewController,
   type PreviewForwardHit,
@@ -33,6 +33,8 @@ async function flush(): Promise<void> {
 }
 
 class FakeSession implements PreviewSession {
+  compile = vi.fn();
+  stop = vi.fn();
   info: PreviewSessionInfo | null = { rev: REV_A, hasSynctex: true, stale: false };
   state: PreviewSessionState = {
     compile: { status: 'success', running: false, queued: false },
@@ -474,7 +476,38 @@ describe('PreviewController PDF transfer', () => {
     expect(h.session.readCalls.slice(-3).map(call => call.offset)).toEqual([0, 4, 8]);
   });
 
-  it('refresh clears a failed revision and reports a missing PDF', async () => {
+  it('accepts only the current build action for a visible, ready and authorized preview', async () => {
+    const h = createHarness();
+    h.session.setRev(null);
+    await h.controller.show();
+    const compile = () => h.ui.emitMessage({ type: 'compile' });
+    const stop = () => h.ui.emitMessage({ type: 'stop' });
+    compile();
+    h.ui.emitMessage({ type: 'ready' });
+    h.session.state.trusted = false;
+    compile();
+    h.session.state.trusted = true;
+    h.session.state.mainFile = null;
+    compile();
+    expect(h.session.compile).not.toHaveBeenCalled();
+    h.session.state.mainFile = 'main.tex';
+    compile();
+    stop();
+    expect(h.session.compile).toHaveBeenCalledTimes(1);
+    expect(h.session.stop).not.toHaveBeenCalled();
+    h.session.state.compile = { status: 'queued', running: false, queued: true };
+    compile();
+    stop();
+    expect(h.session.stop).toHaveBeenCalledTimes(1);
+    h.session.state.compile = { status: 'running', running: true, queued: false };
+    stop();
+    h.ui.setVisible(false);
+    stop();
+    expect(h.session.stop).toHaveBeenCalledTimes(2);
+    expect(h.session.compile).toHaveBeenCalledTimes(1);
+  });
+
+  it('refresh clears a failed revision and leaves the empty message to the webview', async () => {
     const h = createHarness({ chunkBytes: 4 });
     await h.controller.show();
     h.ui.emitMessage({ type: 'ready' });
@@ -497,11 +530,8 @@ describe('PreviewController PDF transfer', () => {
     const notices = issues(h.ui).filter(
       (message): message is Extract<HostToWebviewMessage, { type: 'notice' }> => message.type === 'notice'
     );
-    expect(notices.at(-1)).toEqual({
-      type: 'notice',
-      tone: 'info',
-      message: 'The project has no compiled PDF yet.'
-    });
+    expect(notices.filter(n => n.message)).toEqual([]);
+    expect(stateMessages(h.ui).at(-1)?.pdfRev).toBeNull();
   });
 
   it('aborts an in-flight load on refresh and restarts at offset zero', async () => {
@@ -826,11 +856,8 @@ describe('PreviewController forward SyncTeX', () => {
     let notices = issues(h.ui).filter(
       (message): message is Extract<HostToWebviewMessage, { type: 'notice' }> => message.type === 'notice'
     );
-    expect(notices.at(-1)).toEqual({
-      type: 'notice',
-      tone: 'info',
-      message: 'Compile the project to preview the PDF.'
-    });
+    expect(notices.filter(n => n.message)).toEqual([]);
+    expect(stateMessages(h.ui).at(-1)?.pdfRev).toBeNull();
 
     h.session.setRev(REV_A);
     h.session.forwardImpl = async () => null;
@@ -1239,11 +1266,12 @@ describe('PreviewController reverse SyncTeX', () => {
     let notices = issues(h.ui).filter(
       (message): message is Extract<HostToWebviewMessage, { type: 'notice' }> => message.type === 'notice'
     );
-    expect(notices.at(-1)).toEqual({
-      type: 'notice',
-      tone: 'info',
-      message: '请先编译项目以预览 PDF。'
+    expect(notices.filter(n => n.message)).toEqual([]);
+    h.session.compile.mockImplementationOnce(() => {
+      throw new Error('private-path');
     });
+    h.ui.emitMessage({ type: 'compile' });
+    expect(issues(h.ui).at(-1)).toEqual({ type: 'notice', tone: 'error', message: '无法启动编译。' });
     h.session.setRev(REV_A);
     h.session.forwardImpl = async () => {
       throw Object.assign(new Error('x'), { code: 'tool_missing' });

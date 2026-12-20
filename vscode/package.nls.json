@@ -10,7 +10,16 @@
   "command.selectEngine.title": "Select Compile Engine",
   "command.selectCompileMode.title": "Select Compile Mode",
   "command.toggleCompilation.title": "Toggle Compilation",
-  "command.forwardSync.title": "Forward Sync to PDF",
+  "command.forwardSync.title": "Locate in PDF",
   "command.wordCount.title": "Count Words",
-  "view.outline.name": "LaTeX Outline"
+  "view.outline.name": "Outline",
+  "command.selectProject.title": "Select Project",
+  "command.refreshProjects.title": "Rescan Projects",
+  "command.selectWordScope.title": "Select Count Scope",
+  "command.selectWordCategories.title": "Count Settings",
+  "command.refreshWordCount.title": "Refresh Word Count",
+  "command.showLog.title": "Show Build Log",
+  "view.project.name": "Project",
+  "view.wordCountView.name": "Word Count",
+  "view.diagnostics.name": "Diagnostics"
 }

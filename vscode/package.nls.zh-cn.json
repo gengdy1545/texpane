@@ -10,7 +10,16 @@
   "command.selectEngine.title": "选择编译引擎",
   "command.selectCompileMode.title": "选择编译模式",
   "command.toggleCompilation.title": "切换编译开关",
-  "command.forwardSync.title": "正向同步到 PDF",
+  "command.forwardSync.title": "在 PDF 中定位",
   "command.wordCount.title": "统计字数",
-  "view.outline.name": "LaTeX 大纲"
+  "view.outline.name": "大纲",
+  "command.selectProject.title": "选择项目",
+  "command.refreshProjects.title": "重新扫描项目",
+  "command.selectWordScope.title": "选择统计范围",
+  "command.selectWordCategories.title": "统计设置",
+  "command.refreshWordCount.title": "刷新字数统计",
+  "command.showLog.title": "显示编译日志",
+  "view.project.name": "项目",
+  "view.wordCountView.name": "字数统计",
+  "view.diagnostics.name": "诊断"
 }

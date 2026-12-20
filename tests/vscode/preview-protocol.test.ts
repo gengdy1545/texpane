@@ -231,6 +231,14 @@ describe('preview host to webview messages', () => {
 });
 
 describe('webview to host messages', () => {
+  it('accepts build requests without paths, options or commands', () => {
+    for (const type of ['compile', 'stop']) {
+      expect(parseWebviewMessage({ type })).toEqual({ type });
+      expect(parseWebviewMessage({ type, file: 'other.tex' })).toBeNull();
+      expect(parseWebviewMessage({ type, trusted: true })).toBeNull();
+    }
+  });
+
   it('accepts ready, refresh, loaded and load-failed', () => {
     expect(parseWebviewMessage({ type: 'ready' })).toEqual({ type: 'ready' });
     expect(parseWebviewMessage({ type: 'refresh' })).toEqual({ type: 'refresh' });

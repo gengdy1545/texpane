@@ -7,6 +7,7 @@ import { PdfViewer, type PdfStatus } from '../../../packages/editor/src/pdf-view
 import { pdfAssets } from '../../../packages/editor/src/pdf-offline.js';
 import { resolveUiLocale } from '../../../packages/editor/src/locale.js';
 import {
+  buildAction,
   parseHostMessage,
   type HostToWebviewMessage,
   type PreviewHighlight,
@@ -30,7 +31,9 @@ function byId<T extends HTMLElement>(id: string): T | null {
 
 const appEl = byId<HTMLElement>('app');
 const pdfContainer = byId<HTMLElement>('pdfContainer');
-const bannerEl = byId<HTMLElement>('banner');
+const compileBtn = byId<HTMLButtonElement>('compileBtn');
+const compileLabel = byId<HTMLElement>('compileLabel');
+const pdfTools = byId<HTMLElement>('pdfTools');
 const noticeEl = byId<HTMLElement>('notice');
 const loadStatusEl = byId<HTMLElement>('loadStatus');
 const pageIndicatorEl = byId<HTMLElement>('pageIndicator');
@@ -51,6 +54,8 @@ const EMPTY_STATUS: PdfStatus = {
   zoomMode: 'fit'
 };
 
+type Notice = { text: string; tone: 'info' | 'error' };
+let notice: Notice | null = null;
 let viewer: PdfViewer | null = null;
 let projectState: PreviewViewState | null = null;
 let lastStatus: PdfStatus = EMPTY_STATUS;
@@ -87,45 +92,59 @@ function cancelReceive(): void {
 }
 
 function showNotice(tone: 'info' | 'error', message: string | null): void {
-  if (!noticeEl) return;
-  if (message === null) {
-    noticeEl.hidden = true;
-    noticeEl.textContent = '';
-    return;
-  }
-  noticeEl.dataset.tone = tone;
-  noticeEl.setAttribute('role', tone === 'error' ? 'alert' : 'status');
-  noticeEl.textContent = message;
-  noticeEl.hidden = false;
+  notice = message ? { text: message, tone } : null;
+  renderNotice();
 }
 
-function bannerFor(state: PreviewViewState | null): { text: string; tone: 'info' | 'warn' | 'error' } | null {
+function projectNotice(state: PreviewViewState | null): Notice | null {
   if (!state) return null;
-  if (state.compileRunning || state.compileStatus === 'running') return { text: t('Compiling…'), tone: 'info' };
-  if (state.compileQueued || state.compileStatus === 'queued')
-    return { text: t('Compilation queued…'), tone: 'info' };
+  if (!state.pdfRev) {
+    if (!state.trusted) return { text: t('Enable compilation in the TeXPane sidebar.'), tone: 'info' };
+    if (!state.hasMain) return { text: t('Select a main file in the TeXPane sidebar.'), tone: 'info' };
+  }
+  if (buildAction(state) === 'stop') {
+    if (state.pdfRev) return null;
+    return { text: state.compileRunning ? t('Compiling…') : t('Compilation queued…'), tone: 'info' };
+  }
   if (state.compileStatus === 'error') {
     return {
       text: state.pdfRev ? t('Compilation failed. Showing the last successful PDF.') : t('Compilation failed.'),
       tone: 'error'
     };
   }
-  if (state.stale) {
-    return { text: t('The document or settings changed. Compile to update the preview.'), tone: 'warn' };
+  if (state.pdfRev) return null;
+  if (state.compileStatus === 'stopped') return { text: t('Compilation stopped.'), tone: 'info' };
+  return { text: t('Click Compile to preview the PDF.'), tone: 'info' };
+}
+
+function renderNotice(): void {
+  if (!noticeEl) return;
+  const current = notice ?? projectNotice(projectState);
+  noticeEl.hidden = !current;
+  if (!current) {
+    if (noticeEl.textContent) noticeEl.textContent = '';
+    return;
   }
-  if (state.compileStatus === 'stopped') return { text: t('Compilation stopped.'), tone: 'warn' };
-  if (!state.pdfRev) {
-    if (!state.trusted) {
-      return { text: t('Compilation is disabled for this project. Enable it to compile.'), tone: 'info' };
-    }
-    if (state.hasMain) {
-      return { text: t('No compiled PDF yet. Compile the project to generate one.'), tone: 'info' };
-    }
-  }
-  return null;
+  noticeEl.dataset.tone = current.tone;
+  noticeEl.setAttribute('role', current.tone === 'error' ? 'alert' : 'status');
+  if (noticeEl.textContent !== current.text) noticeEl.textContent = current.text;
 }
 
 function updateUi(): void {
+  const action = buildAction(projectState);
+  if (compileBtn && compileLabel) {
+    const label = action === 'stop' ? t('Stop') : t('Compile');
+    compileBtn.disabled = !action;
+    compileBtn.classList.toggle('stopping', action === 'stop');
+    compileBtn.title = action ? label : (projectNotice(projectState)?.text ?? label);
+    compileBtn.setAttribute('aria-label', label);
+    if (compileLabel.textContent !== label) compileLabel.textContent = label;
+  }
+  if (pdfTools) pdfTools.hidden = !projectState?.pdfRev;
+  if (refreshPdfBtn) refreshPdfBtn.disabled = receiving || lastStatus.loading;
+  for (const button of [zoomInBtn, zoomOutBtn, zoomFitBtn, zoomLabelEl]) {
+    if (button) button.disabled = !lastStatus.loaded;
+  }
   if (pageIndicatorEl) {
     if (lastStatus.pageCount > 0) {
       pageIndicatorEl.textContent = `${lastStatus.page} / ${lastStatus.pageCount}`;
@@ -140,7 +159,10 @@ function updateUi(): void {
   const canSync = Boolean(
     loadedRev && !receiving && viewer && lastStatus.loaded && !lastStatus.loading && !lastStatus.error
   );
-  if (goToSourceBtn) goToSourceBtn.disabled = !canSync;
+  if (goToSourceBtn) {
+    goToSourceBtn.hidden = !projectState?.trusted || !projectState.hasSynctex || !projectState.pdfRev;
+    goToSourceBtn.disabled = !canSync || !projectState?.trusted || loadedRev !== projectState.pdfRev;
+  }
 
   if (loadStatusEl) {
     if (receiving && expectedSize > 0) {
@@ -148,6 +170,9 @@ function updateUi(): void {
       loadStatusEl.textContent = t('Loading PDF… {0}%', percent);
     } else if (lastStatus.loading) {
       loadStatusEl.textContent = t('Loading PDF…');
+    } else if (action === 'compile' && loadedRev && projectState?.compileStatus !== 'error') {
+      loadStatusEl.textContent =
+        projectState?.compileStatus === 'stopped' ? t('Stopped') : projectState?.stale ? t('Out of date') : '';
     } else {
       loadStatusEl.textContent = '';
     }
@@ -157,18 +182,7 @@ function updateUi(): void {
     appEl.dataset.pdf = loadedRev ? 'loaded' : receiving ? 'loading' : projectState?.pdfRev ? 'pending' : 'empty';
   }
 
-  const banner = bannerFor(projectState);
-  if (bannerEl) {
-    if (!banner) {
-      bannerEl.hidden = true;
-      bannerEl.textContent = '';
-    } else {
-      bannerEl.dataset.tone = banner.tone;
-      bannerEl.setAttribute('role', banner.tone === 'error' ? 'alert' : 'status');
-      bannerEl.textContent = banner.text;
-      bannerEl.hidden = false;
-    }
-  }
+  renderNotice();
 }
 
 function handleStatus(status: PdfStatus): void {
@@ -177,7 +191,16 @@ function handleStatus(status: PdfStatus): void {
 }
 
 function handleSyncToSource(page: number, x: number, y: number): void {
-  if (!loadedRev || receiving || !viewer || !viewer.getState().loaded) return;
+  if (
+    !loadedRev ||
+    receiving ||
+    !projectState?.trusted ||
+    !projectState.hasSynctex ||
+    loadedRev !== projectState.pdfRev ||
+    !viewer ||
+    !viewer.getState().loaded
+  )
+    return;
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return;
   post({
     type: 'reverse-sync',
@@ -220,11 +243,18 @@ function resetViewer(): void {
     viewer = null;
   }
   if (pdfContainer) pdfContainer.replaceChildren();
-  createViewer();
+  lastStatus = EMPTY_STATUS;
   updateUi();
 }
 
 function handleState(next: PreviewViewState): void {
+  if (
+    projectState?.pdfRev !== next.pdfRev ||
+    projectState?.trusted !== next.trusted ||
+    projectState?.hasMain !== next.hasMain ||
+    buildAction(next) === 'stop'
+  )
+    notice = null;
   projectState = next;
   if (next.pdfRev === null) {
     // No revision is available: drop partial bytes and clear any previously shown document.
@@ -299,6 +329,7 @@ async function handleLoadComplete(rev: string, size: number): Promise<void> {
   const seq = receiveSeq;
   resetReceiveState();
   updateUi();
+  if (!viewer) createViewer();
   const target = viewer;
   if (!target) {
     post({ type: 'load-failed', rev });
@@ -424,6 +455,10 @@ window.addEventListener('message', event => {
   handleHostMessage(message);
 });
 
+compileBtn?.addEventListener('click', () => {
+  const action = buildAction(projectState);
+  if (action) post({ type: action });
+});
 zoomOutBtn?.addEventListener('click', () => viewer?.zoomBy(0.9));
 zoomInBtn?.addEventListener('click', () => viewer?.zoomBy(1.1));
 zoomLabelEl?.addEventListener('click', () => viewer?.zoomActual());
@@ -446,6 +481,5 @@ window.addEventListener('pagehide', () => {
   }
 });
 
-createViewer();
 updateUi();
 post({ type: 'ready' });

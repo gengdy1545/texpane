@@ -10,7 +10,7 @@ export const publisher = 'gengdy1545';
 export const extensionName = 'texpane';
 export const extensionId = `${publisher}.${extensionName}`;
 export const repository = 'https://github.com/gengdy1545/texpane';
-export const viewId = 'texpane.outline';
+export const viewIds = ['texpane.project', 'texpane.outline', 'texpane.wordCountView', 'texpane.diagnostics'];
 export const commandIds = [
   'texpane.openPreview',
   'texpane.compile',
@@ -20,8 +20,20 @@ export const commandIds = [
   'texpane.selectCompileMode',
   'texpane.toggleCompilation',
   'texpane.forwardSync',
-  'texpane.wordCount'
+  'texpane.wordCount',
+  'texpane.selectProject',
+  'texpane.refreshProjects',
+  'texpane.selectWordScope',
+  'texpane.selectWordCategories',
+  'texpane.refreshWordCount',
+  'texpane.showLog'
 ];
+
+const editorIcons = ['preview', 'locate-pdf'].map(name => ({
+  light: `icons/${name}-light.svg`,
+  dark: `icons/${name}-dark.svg`
+}));
+const svgFiles = ['activity.svg', ...editorIcons.flatMap(icon => Object.values(icon))];
 
 // Explicit allowlist of files staged into the VSIX extension tree. Never ship sources,
 // raw dependencies, native binaries, secrets or generated/source mixtures.
@@ -30,16 +42,18 @@ export const files = [
   'package.nls.json',
   'package.nls.zh-cn.json',
   'README.md',
+  'CHANGELOG.md',
   'LICENSE',
   'THIRD_PARTY_NOTICES.txt',
   'icon.png',
+  ...svgFiles,
   'dist/extension.cjs',
   'dist/preview.js',
   'dist/preview.css'
 ];
 
-// vsce renames README.md and extensionless LICENSE files inside the VSIX.
-const vsceRenames = { 'README.md': 'readme.md', LICENSE: 'LICENSE.txt' };
+// vsce renames Markdown and extensionless LICENSE files inside the VSIX.
+const vsceRenames = { 'README.md': 'readme.md', 'CHANGELOG.md': 'changelog.md', LICENSE: 'LICENSE.txt' };
 export const vsixExtensionFiles = () => files.map(file => `extension/${vsceRenames[file] ?? file}`).sort();
 export const vsixRootEntries = ['[Content_Types].xml', 'extension.vsixmanifest'];
 
@@ -130,6 +144,9 @@ export async function verifyVscodeManifest(manifest, { baseRoot = root } = {}) {
   );
   assert(manifest.main === './dist/extension.cjs', 'Extension main must be ./dist/extension.cjs');
   assert(!manifest.browser, 'The VS Code extension must not declare a browser entry');
+  assert(manifest.homepage?.startsWith(repository + '/'), 'Missing project homepage');
+  assert(manifest.bugs?.url === repository + '/issues', 'Missing issue tracker');
+  assert(Array.isArray(manifest.keywords) && manifest.keywords.length <= 30, 'Invalid Marketplace keywords');
   assert(manifest.icon === 'icon.png', 'Extension icon must be icon.png');
   assert(
     !manifest.dependencies || Object.keys(manifest.dependencies).length === 0,
@@ -175,7 +192,7 @@ export async function verifyVscodeManifest(manifest, { baseRoot = root } = {}) {
   );
 
   const contributes = manifest.contributes ?? {};
-  const allowedContributions = new Set(['commands', 'views']);
+  const allowedContributions = new Set(['commands', 'views', 'viewsContainers', 'menus']);
   for (const key of Object.keys(contributes)) {
     assert(allowedContributions.has(key), 'Unexpected contribution: ' + key);
   }
@@ -190,11 +207,70 @@ export async function verifyVscodeManifest(manifest, { baseRoot = root } = {}) {
   for (const item of commands) {
     assert(typeof item.title === 'string' && item.title.trim(), 'Missing command title for ' + item.command);
   }
-  const explorerViews = contributes.views?.explorer;
-  assert(Array.isArray(explorerViews), 'contributes.views.explorer must be an array');
+  const containers = contributes.viewsContainers;
   assert(
-    explorerViews.some(view => view?.id === viewId && typeof view.name === 'string' && view.name.trim()),
-    'Missing Explorer outline view ' + viewId
+    JSON.stringify(containers) ===
+      JSON.stringify({ activitybar: [{ id: 'texpane', title: 'TeXPane', icon: 'activity.svg' }] }),
+    'Expected the TeXPane activity bar container'
+  );
+  const views = contributes.views?.texpane;
+  assert(
+    Object.keys(contributes.views ?? {}).length === 1 &&
+      Array.isArray(views) &&
+      views.length === viewIds.length &&
+      views.every((view, i) => view.id === viewIds[i] && view.name && !view.type && !view.when),
+    'Expected native TeXPane sidebar views'
+  );
+  const menus = contributes.menus;
+  assert(
+    Object.keys(menus ?? {}).length === 3 &&
+      Array.isArray(menus?.['view/title']) &&
+      menus['view/title'].every(item =>
+        item.command === 'texpane.selectProject'
+          ? item.when === 'view == texpane.project && texpane.multipleProjects'
+          : commandIds.includes(item.command) && viewIds.some(id => item.when === 'view == ' + id)
+      ),
+    'Unexpected sidebar menu'
+  );
+  const editActions = {
+    'texpane.selectMain': 'main',
+    'texpane.selectEngine': 'engine',
+    'texpane.selectCompileMode': 'mode'
+  };
+  const edits = menus['view/item/context'];
+  assert(
+    Array.isArray(edits) &&
+      edits.length === Object.keys(editActions).length &&
+      Object.entries(editActions).every(([command, row]) =>
+        edits.some(
+          item =>
+            item.command === command &&
+            item.group === 'inline' &&
+            item.when === 'view == texpane.project && viewItem == texpane.' + row
+        )
+      ),
+    'Unexpected project row actions'
+  );
+  const editorActions = ['texpane.openPreview', 'texpane.forwardSync'];
+  const editorMenus = menus['editor/title'];
+  assert(
+    Array.isArray(editorMenus) &&
+      editorMenus.length === editorActions.length &&
+      editorMenus.every(
+        (item, i) =>
+          item.command === editorActions[i] &&
+          item.group === 'navigation@' + (i + 1) &&
+          item.when ===
+            'isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && resourceExtname =~ /^\\.tex$/i' +
+              (i === 1 ? ' && resourcePath in texpane.synctexSources' : '') &&
+          commands.some(
+            c =>
+              c.command === item.command &&
+              c.icon?.light === editorIcons[i].light &&
+              c.icon?.dark === editorIcons[i].dark
+          )
+      ),
+    'Unexpected TeX source editor actions'
   );
   for (const key of ['keybindings', 'languages', 'grammars', 'customEditors', 'configurationDefaults']) {
     assert(!(key in contributes), 'Forbidden contribution: ' + key);
@@ -262,22 +338,16 @@ export async function verifyVscodeLayout(dir, { baseRoot = root } = {}) {
   const manifest = await readJson(path.join(target, 'package.json'));
   await verifyVscodeManifest(manifest, { baseRoot });
   await verifyVscodeNls(baseRoot);
-  await sameBytes(
-    path.join(target, 'package.json'),
-    path.join(baseRoot, 'vscode', 'package.json'),
-    'package.json'
-  );
-  await sameBytes(
-    path.join(target, 'package.nls.json'),
-    path.join(baseRoot, 'vscode', 'package.nls.json'),
-    'package.nls.json'
-  );
-  await sameBytes(
-    path.join(target, 'package.nls.zh-cn.json'),
-    path.join(baseRoot, 'vscode', 'package.nls.zh-cn.json'),
-    'package.nls.zh-cn.json'
-  );
-  await sameBytes(path.join(target, 'README.md'), path.join(baseRoot, 'vscode', 'README.md'), 'README.md');
+  for (const file of [
+    'package.json',
+    'package.nls.json',
+    'package.nls.zh-cn.json',
+    'README.md',
+    'CHANGELOG.md',
+    ...svgFiles
+  ]) {
+    await sameBytes(path.join(target, file), path.join(baseRoot, 'vscode', file), file);
+  }
   await sameBytes(path.join(target, 'LICENSE'), path.join(baseRoot, 'LICENSE'), 'LICENSE');
   await sameBytes(path.join(target, 'icon.png'), path.join(baseRoot, 'plugin', 'icon.png'), 'icon.png');
   const notices = await readFile(path.join(target, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
@@ -359,14 +429,26 @@ export async function verifyVsixLayout(dir, { baseRoot = root, expectedVersion, 
   const notices = await readFile(path.join(extracted, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
   assert(notices.includes('TeXPane third-party notices'), 'Missing VSIX third-party notices header');
   assert(notices.includes('pdfjs-dist'), 'VSIX third-party notices must cover PDF.js');
-  const readme = await readFile(path.join(extracted, 'readme.md'), 'utf8');
-  assert(readme.trim(), 'Empty VSIX README');
+  for (const [asset, name] of [
+    ['Details', 'readme.md'],
+    ['Changelog', 'changelog.md']
+  ]) {
+    assert(
+      vsixManifest.includes(
+        'Type="Microsoft.VisualStudio.Services.Content.' + asset + '" Path="extension/' + name + '"'
+      ),
+      'Missing VSIX ' + asset + ' asset'
+    );
+    assert((await readFile(path.join(extracted, name), 'utf8')).trim(), 'Empty VSIX ' + name);
+  }
   await sameBytes(path.join(extracted, 'LICENSE.txt'), path.join(baseRoot, 'LICENSE'), 'VSIX LICENSE');
+  for (const file of svgFiles)
+    await sameBytes(path.join(extracted, file), path.join(baseRoot, 'vscode', file), 'VSIX ' + file);
   await sameBytes(path.join(extracted, 'icon.png'), path.join(baseRoot, 'plugin', 'icon.png'), 'VSIX icon');
 
   if (stageDir) {
     for (const file of files) {
-      if (file === 'README.md') continue;
+      if (file.endsWith('.md')) continue; // vsce rewrites Markdown links.
       const entry = `extension/${vsceRenames[file] ?? file}`;
       await sameBytes(path.join(target, entry), path.join(stageDir, file), 'VSIX ' + entry);
     }
@@ -376,12 +458,12 @@ export async function verifyVsixLayout(dir, { baseRoot = root, expectedVersion, 
 
 export async function verifyVsixArchive(archive, { baseRoot = root, stageDir, expectedVersion } = {}) {
   const listing = execFileSync('unzip', ['-Z1', archive], { encoding: 'utf8' });
-  for (const entry of listing.split(/\r?\n/).filter(Boolean)) {
-    assert(
-      !entry.startsWith('/') && !entry.includes('\\') && !entry.split('/').includes('..'),
-      'Unsafe VSIX archive path: ' + entry
-    );
-  }
+  const entries = listing.trimEnd().split(/\r?\n/).sort();
+  const expected = [...vsixRootEntries, ...vsixExtensionFiles()].sort();
+  assert(
+    JSON.stringify(entries) === JSON.stringify(expected),
+    'VSIX entries must match the allowlist without duplicates'
+  );
   const unpacked = await mkdtemp(path.join(tmpdir(), 'texpane-vsix-check-'));
   try {
     execFileSync('unzip', ['-q', archive, '-d', unpacked], { stdio: 'ignore' });
@@ -403,9 +485,11 @@ export async function stageVscode({ baseRoot = root, stageDir } = {}) {
     'package.nls.json': path.join(baseRoot, 'vscode', 'package.nls.json'),
     'package.nls.zh-cn.json': path.join(baseRoot, 'vscode', 'package.nls.zh-cn.json'),
     'README.md': path.join(baseRoot, 'vscode', 'README.md'),
+    'CHANGELOG.md': path.join(baseRoot, 'vscode', 'CHANGELOG.md'),
     LICENSE: path.join(baseRoot, 'LICENSE'),
     'THIRD_PARTY_NOTICES.txt': path.join(baseRoot, 'vscode', 'dist', 'THIRD_PARTY_NOTICES.txt'),
     'icon.png': path.join(baseRoot, 'plugin', 'icon.png'),
+    ...Object.fromEntries(svgFiles.map(file => [file, path.join(baseRoot, 'vscode', file)])),
     'dist/extension.cjs': path.join(baseRoot, 'vscode', 'dist', 'extension.cjs'),
     'dist/preview.js': path.join(baseRoot, 'vscode', 'dist', 'preview.js'),
     'dist/preview.css': path.join(baseRoot, 'vscode', 'dist', 'preview.css')

@@ -146,6 +146,9 @@ const fake = vi.hoisted(() => {
     errorHandler: undefined as ((...args: any[]) => any) | undefined,
     commands: new Map<string, (...args: any[]) => any>(),
     commandRegistrations: [] as Array<{ id: string; disposed: boolean }>,
+    trees: new Map<string, any>(),
+    selectionListeners: [] as any[],
+    changeListeners: [] as any[],
     outlineRegistration: undefined as { viewId: string; provider: any; disposed: boolean } | undefined,
     diagnostics: [] as any[],
     outputChannels: [] as any[],
@@ -210,14 +213,40 @@ const fake = vi.hoisted(() => {
       state.outputChannels.push(channel);
       return channel;
     },
-    registerTreeDataProvider(viewId: string, provider: any) {
-      const registration = { viewId, provider, disposed: false };
-      state.outlineRegistration = registration;
-      return {
+    createTreeView(id: string, options: any) {
+      const changed = new FakeEventEmitter<{ visible: boolean }>();
+      const checked = new FakeEventEmitter<{ items: [any, number][] }>();
+      const view = {
+        provider: options.treeDataProvider,
+        viewId: id,
+        selection: [] as any[],
+        reveal: vi.fn(async (item: any) => {
+          view.selection = [item];
+        }),
+        visible: false,
+        disposed: false,
+        onDidChangeVisibility: changed.event,
+        onDidChangeCheckboxState: checked.event,
+        check(row: any, value: number) {
+          row.checkboxState = value;
+          checked.fire({ items: [[row, value]] });
+        },
+        setVisible(visible: boolean) {
+          this.visible = visible;
+          changed.fire({ visible });
+        },
         dispose() {
-          registration.disposed = true;
+          this.disposed = true;
+          changed.dispose();
+          checked.dispose();
         }
       };
+      if (id === 'texpane.outline') state.outlineRegistration = view;
+      state.trees.set(id, view);
+      return view;
+    },
+    onDidChangeTextEditorSelection(listener: any) {
+      return addListener('selectionListeners', listener);
     },
     async showWarningMessage(...args: any[]) {
       state.messages.push({ kind: 'warning', args });
@@ -276,6 +305,9 @@ const fake = vi.hoisted(() => {
     onDidChangeWorkspaceFolders(listener: (event: any) => void) {
       return addListener('folderListeners', listener);
     },
+    onDidChangeTextDocument(listener: any) {
+      return addListener('changeListeners', listener);
+    },
     onDidSaveTextDocument(listener: (doc: any) => void) {
       return addListener('saveListeners', listener);
     },
@@ -287,6 +319,7 @@ const fake = vi.hoisted(() => {
   };
 
   const commandsApi = {
+    executeCommand: vi.fn(),
     registerCommand(id: string, callback: (...args: any[]) => any) {
       state.commands.set(id, callback);
       const record = { id, disposed: false };
@@ -343,9 +376,13 @@ const fake = vi.hoisted(() => {
     Selection: FakeSelection,
     Diagnostic: FakeDiagnostic,
     TreeItem: FakeTreeItem,
+    ThemeIcon: class {
+      constructor(public id: string) {}
+    },
     EventEmitter: FakeEventEmitter,
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    TreeItemCheckboxState: { Unchecked: 0, Checked: 1 },
     TextEditorRevealType: {
       Default: 0,
       InCenter: 1,
@@ -372,6 +409,9 @@ const fake = vi.hoisted(() => {
     state.commands.clear();
     state.commandRegistrations = [];
     state.outlineRegistration = undefined;
+    state.trees.clear();
+    state.selectionListeners = [];
+    state.changeListeners = [];
     state.diagnostics = [];
     state.outputChannels = [];
     state.trustListeners = [];
@@ -729,6 +769,7 @@ describe('host localization', () => {
 
   it('keeps complete English and Chinese dictionaries aligned', () => {
     expect(Object.keys(EN).sort()).toEqual(Object.keys(ZH).sort());
+    expect(Object.keys(EN.sidebar).sort()).toEqual(Object.keys(ZH.sidebar).sort());
     expect(Object.keys(EN.categoryLabels).sort()).toEqual(Object.keys(ZH.categoryLabels).sort());
     expect(Object.keys(EN.unitLabels).sort()).toEqual(Object.keys(ZH.unitLabels).sort());
     expect(EN.enableCompilationConfirm('/tmp/project')).not.toBe(ZH.enableCompilationConfirm('/tmp/project'));
@@ -817,6 +858,51 @@ describe('workspace scoping and config store', () => {
 });
 
 describe('outline helpers', () => {
+  it('follows the cursor with native selection, without opening hidden views or refreshing rows', () => {
+    const provider = new OutlineTreeProvider(OUTLINE_VIEW_ID);
+    const folder = localUri('/root');
+    const outline = [
+      { file: 'main.tex', line: 1, level: 1, title: 'One' },
+      { file: 'main.tex', line: 5, level: 1, title: 'Two' }
+    ];
+    provider.setProject('key', 'demo', folder, outline);
+    provider.setActiveProject('key');
+    const [first, second] = provider.getChildren();
+    const updates: unknown[] = [];
+    provider.onDidChangeTreeData(item => updates.push(item));
+    provider.setProject(
+      'key',
+      'demo',
+      folder,
+      outline.map(o => ({ ...o }))
+    );
+    expect(provider.getChildren()[0]).toBe(first);
+    expect(updates).toEqual([]);
+    provider.setCursor('key', 'main.tex', 2);
+    provider.setCursor('key', 'main.tex', 3);
+    const view = fake.state.trees.get(OUTLINE_VIEW_ID);
+    expect(view.reveal).not.toHaveBeenCalled();
+    view.setVisible(true);
+    expect(view.reveal).toHaveBeenCalledWith(first, { select: true, focus: false, expand: false });
+    provider.setCursor('key', 'main.tex', 4);
+    expect(view.reveal).toHaveBeenCalledTimes(1);
+    provider.setCursor('key', 'main.tex', 5);
+    expect(view.reveal).toHaveBeenLastCalledWith(second, { select: true, focus: false, expand: false });
+    expect(updates).toEqual([]);
+    provider.setProject('key', 'demo', folder, [outline[0]!, { ...outline[1]!, level: 2 }]);
+    const parent = provider.getChildren()[0]!;
+    const nested = provider.getChildren(parent)[0]!;
+    expect(provider.getParent(nested)).toBe(parent);
+    expect(view.selection[0]).toBe(nested);
+    expect(provider.getParent(parent)).toBeUndefined();
+    const before = provider.getTreeItem(nested).id;
+    const parentId = provider.getTreeItem(parent).id;
+    provider.setCursor('key', 'preamble.tex', 1);
+    expect(provider.getTreeItem(nested).id).not.toBe(before);
+    expect(provider.getTreeItem(parent).id).toBe(parentId);
+    expect(updates.at(-1)).toBe(parent);
+    provider.dispose();
+  });
   it('builds nested trees with relative levels', () => {
     const tree = buildOutlineTree([
       { level: 2, title: 'One', file: 'main.tex', line: 3 },
@@ -840,7 +926,7 @@ describe('outline helpers', () => {
   });
 
   it('creates safe tree items that use the host source command', () => {
-    const provider = new OutlineTreeProvider();
+    const provider = new OutlineTreeProvider(OUTLINE_VIEW_ID);
     const folder = localUri('/home/user/project');
     provider.setProject('key', 'project', folder, [
       { level: 1, title: 'Intro', file: 'main.tex', line: 3 },
@@ -850,6 +936,8 @@ describe('outline helpers', () => {
     expect(children).toHaveLength(2);
     const safeItem = provider.getTreeItem(children[0]!);
     expect(safeItem.label).toBe('Intro');
+    expect(safeItem.resourceUri).toBeUndefined();
+    expect(safeItem.iconPath).toBeUndefined();
     expect(safeItem.collapsibleState).toBe(fake.api.TreeItemCollapsibleState.None);
     expect(safeItem.tooltip).toBe('main.tex:3');
     expect(safeItem.command).toMatchObject({
@@ -1105,6 +1193,12 @@ describe('workspace trust and project lifecycle', () => {
     const folders = fake.state.folders;
     fake.state.folders = folders.slice(0, 1);
     fireFolderChange();
+    // The standalone folder disappears, but the nested document remains an independent
+    // TeXPane project until a rescan shows that it no longer has a main document.
+    await runCommand('texpane.refreshProjects');
+    expect(parent.getState().sourceFiles).not.toContain('sub/main.tex');
+    await writeText(child, 'main.tex', SECTION_TEX);
+    await runCommand('texpane.refreshProjects');
     await waitFor(() => parent.getState().sourceFiles.includes('sub/main.tex'));
     fake.state.folders = folders;
     fireFolderChange();
@@ -1145,7 +1239,7 @@ describe('workspace trust and project lifecycle', () => {
     // Selecting a project happens before the engine pick: use a queue of quick-pick responses.
     const responses: Array<(items: any[]) => any> = [
       (items: any[]) => items.find(item => item.label === 'beta'),
-      (items: any[]) => items.find(item => item.label === 'lualatex')
+      (items: any[]) => items.find(item => item.label === 'LuaLaTeX')
     ];
     fake.state.quickPickHandler = (items: any[]) => {
       const next = responses.shift();
@@ -1160,7 +1254,7 @@ describe('workspace trust and project lifecycle', () => {
     installDiskDocuments();
     const editorA = makeEditor(makeDoc(localUri(path.join(rootA, 'main.tex')), MAIN_TEX), 1);
     setVisibleEditors([editorA], editorA);
-    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.label === 'xelatex');
+    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.label === 'XeLaTeX');
     await runCommand('texpane.selectEngine');
     await waitFor(() => sessionA().getState().config.engine === 'xelatex');
     expect(sessionB().getState().config.engine).toBe('lualatex');
@@ -1174,26 +1268,26 @@ describe('workspace trust and project lifecycle', () => {
     // Add a workspace folder.
     fake.state.folders = [...fake.state.folders, { uri: localUri(rootC), name: 'gamma', index: 2 }];
     fireFolderChange();
-    await waitFor(() => setup.sessions.length === 3 && provider.getChildren().length === 3);
-    expect(
-      provider
-        .getChildren()
-        .map((node: any) => node.name)
-        .sort()
-    ).toEqual(['alpha', 'beta', 'gamma']);
+    await waitFor(() => setup.sessions.length === 3);
+    const available = async () => {
+      fake.state.quickPickHandler = () => undefined;
+      await runCommand('texpane.selectProject');
+      return fake.state.quickPickCalls
+        .at(-1)
+        .items.map((item: any) => item.label)
+        .sort();
+    };
+    expect(await available()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(provider.getChildren().map((node: any) => node.node.title)).toEqual(['Intro']);
 
     // Removing a folder closes its session and disposes only that project's resources.
     const closeSpyB = vi.spyOn(sessionB(), 'close');
     fake.state.folders = fake.state.folders.filter((folder: any) => folder.name !== 'beta');
     fireFolderChange();
-    await waitFor(() => closeSpyB.mock.calls.length === 1 && provider.getChildren().length === 2);
+    await waitFor(() => closeSpyB.mock.calls.length === 1);
     expect(setup.previews[0]!.disposed).toBe(false);
-    expect(
-      provider
-        .getChildren()
-        .map((node: any) => node.name)
-        .sort()
-    ).toEqual(['alpha', 'gamma']);
+    expect(await available()).toEqual(['alpha', 'gamma']);
+    expect(provider.getChildren().map((node: any) => node.node.title)).toEqual(['Intro']);
   });
 
   it('reports a project open failure without breaking other folders', async () => {
@@ -1245,7 +1339,7 @@ describe('selection commands', () => {
     await waitFor(() => session.getState().config.main === null);
     expect(session.getState().mainSource).toBe('auto');
 
-    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.label === 'xelatex');
+    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.label === 'XeLaTeX');
     await runCommand('texpane.selectEngine');
     await waitFor(() => session.getState().config.engine === 'xelatex');
     expect(fake.state.quickPickCalls.at(-1).options.placeHolder).toBe(EN.selectEnginePlaceholder);
@@ -1429,6 +1523,12 @@ describe('diagnostics', () => {
     await waitFor(() => session.getState().compile.runCount === 1 && !session.getState().compile.running);
     expect(session.getState().compile.status).toBe('success');
     await waitFor(() => collection.entries.size === 2);
+    installDiskDocuments();
+    const panel = fake.state.trees.get('texpane.diagnostics');
+    expect(panel.badge.value).toBe(2);
+    const item = panel.provider.getChildren().find((row: any) => row.description === 'sections/a.tex:2');
+    await runCommand(item.command.command, ...item.command.arguments);
+    expect(fake.state.shownEditors.at(-1).selection.active.line).toBe(1);
     const sectionKey = localUri(path.join(root, 'sections/a.tex')).toString();
     const mainKey = localUri(path.join(root, 'main.tex')).toString();
     expect([...collection.entries.keys()].sort()).toEqual([mainKey, sectionKey].sort());
@@ -1933,6 +2033,190 @@ describe('forward SyncTeX', () => {
   });
 });
 
+describe('native TeXPane sidebar', () => {
+  const view = (name: string) => fake.state.trees.get('texpane.' + name);
+  const rows = (name = 'project') => view(name).provider.getChildren();
+  const find = (name: string, id: string) => rows(name).find((item: any) => item.id === id);
+  const click = (item: any) => runCommand(item.command.command, ...(item.command.arguments ?? []));
+
+  it('shows consent first, restores a cancelled checkbox and keeps editor actions out of settings', async () => {
+    const root = await makeProject('repo');
+    const project = path.join(root, 'examples', 'texpane');
+    await writeText(project, 'main.tex', MAIN_TEX);
+    await setupFakeTexTools();
+    const setup = await startHost({ folders: [{ uri: localUri(root) }] });
+    const session = setup.sessions[0]!;
+    expect(session.rootReal).toBe(project);
+    expect(view('project').description).toBe('examples/texpane');
+    const ids = () => rows().map((item: any) => item.id);
+    expect(ids()).toEqual(['toggle', 'main', 'engine', 'mode']);
+    expect(find('project', 'main')).toMatchObject({
+      label: 'main.tex',
+      description: EN.sidebar.mainFile,
+      contextValue: 'texpane.main'
+    });
+    expect(find('project', 'mode')).toMatchObject({
+      label: EN.compileModeOnSave,
+      description: EN.sidebar.compileMode
+    });
+    const toggle = () => find('project', 'toggle');
+    const original = toggle();
+    expect(original).toMatchObject({ label: EN.enableCompilationButton, checkboxState: 0 });
+    view('project').check(original, 1);
+    await waitFor(() => toggle() !== original);
+    expect(fake.state.messages.at(-1).args[0]).toBe(EN.enableCompilationConfirm(project));
+    expect(session.getState().trusted).toBe(false);
+    expect(toggle().checkboxState).toBe(0);
+    fake.state.warningHandler = () => EN.enableCompilationButton;
+    view('project').check(toggle(), 1);
+    await waitFor(() => session.getState().trusted);
+    expect(toggle()).toMatchObject({ label: EN.enableCompilationButton, checkboxState: 1 });
+    expect(ids()).toEqual(['toggle', 'main', 'engine', 'mode']);
+    expect(setup.previews).toEqual([]);
+    view('project').check(toggle(), 0);
+    await waitFor(() => !session.getState().trusted);
+    expect(toggle().checkboxState).toBe(0);
+    expect(view('diagnostics').badge).toBeUndefined();
+    await setup.controller.dispose();
+    expect([...fake.state.trees.values()].every((v: any) => v.disposed)).toBe(true);
+    expect(fake.state.selectionListeners).toHaveLength(0);
+    expect(fake.state.changeListeners).toHaveLength(0);
+  });
+
+  it('shows the PDF locator only for visible sources of authorized projects with SyncTeX data', async () => {
+    const a = await makeProject('sync-ready');
+    const b = await makeProject('other-project');
+    await writeText(a, 'main.tex', MAIN_TEX);
+    await writeText(b, 'main.tex', SECOND_TEX);
+    await setupFakeTexTools();
+    const left = makeEditor(makeDoc(localUri(path.join(a, 'main.tex')), MAIN_TEX), 1);
+    const right = makeEditor(makeDoc(localUri(path.join(b, 'main.tex')), SECOND_TEX), 2);
+    const memento = new FakeMemento();
+    preStoreConfig(memento, 'local', a, { trusted: true, compileMode: 'manual' });
+    setVisibleEditors([left, right], left);
+    const context = fake.api.commands.executeCommand;
+    context.mockClear();
+    const setup = await startHost({ memento, folders: [{ uri: localUri(a) }, { uri: localUri(b) }] });
+    const readyPaths = () => context.mock.calls.filter(call => call[1] === 'texpane.synctexSources').at(-1)?.[2];
+    expect(readyPaths()).toEqual([]);
+    const session = setup.sessions.find(s => s.rootReal === a)!;
+    session.enqueueCompile('manual');
+    await session.whenIdle();
+    expect(readyPaths()).toEqual([left.document.uri.fsPath]);
+    setVisibleEditors([right], right);
+    expect(readyPaths()).toEqual([]);
+    setVisibleEditors([left, right], right);
+    expect(readyPaths()).toEqual([left.document.uri.fsPath]);
+    await session.updateConfig({ trusted: false });
+    expect(readyPaths()).toEqual([]);
+  });
+
+  it('targets the clicked editor group even when another project is active', async () => {
+    const a = await makeProject('editor-a');
+    const b = await makeProject('editor-b');
+    await writeText(a, 'main.tex', MAIN_TEX);
+    await writeText(b, 'other.tex', SECOND_TEX);
+    const left = makeEditor(makeDoc(localUri(path.join(a, 'main.tex')), MAIN_TEX), 1);
+    const right = makeEditor(makeDoc(localUri(path.join(b, 'other.tex')), SECOND_TEX), 2, {
+      line: 2,
+      character: 3
+    });
+    setVisibleEditors([left, right], left);
+    const setup = await startHost({ folders: [{ uri: localUri(a) }, { uri: localUri(b) }] });
+    await runCommand('texpane.openPreview', right.document.uri);
+    expect(setup.previews[0]?.session.rootReal).toBe(b);
+    await runCommand('texpane.forwardSync', right.document.uri);
+    expect(setup.previews[0]?.forwardCalls).toEqual([{ file: 'other.tex', line: 3, column: 3 }]);
+    await runCommand('texpane.openPreview', localUri(path.join(tmp, 'outside.tex')));
+    expect(setup.previews).toHaveLength(1);
+    expect(fake.state.messages.at(-1).args[0]).toBe(EN.fileNotInProject);
+  });
+
+  it('selects sibling documents without sharing consent or executing stale tree actions', async () => {
+    const root = await makeProject('papers');
+    await writeText(root, 'one/main.tex', MAIN_TEX);
+    await writeText(root, 'two/main.tex', SECOND_TEX);
+    const editor = makeEditor(makeDoc(localUri(path.join(root, 'two/main.tex')), SECOND_TEX));
+    setVisibleEditors([editor], editor);
+    const setup = await startHost({ folders: [{ uri: localUri(root) }] });
+    expect(setup.sessions).toHaveLength(1);
+    const old = setup.sessions[0]!;
+    expect(old.rootReal).toBe(path.join(root, 'two'));
+    const closed = vi.spyOn(old, 'close');
+    const stale = find('project', 'toggle');
+    expect(fake.api.commands.executeCommand).toHaveBeenCalledWith('setContext', 'texpane.multipleProjects', true);
+    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.label === 'one');
+    await runCommand('texpane.selectProject');
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(setup.sessions[1]?.rootReal).toBe(path.join(root, 'one'));
+    expect(view('project').description).toBe('one');
+    view('project').check(stale, 1);
+    expect(fake.state.messages).toEqual([]);
+    expect(setup.sessions[1]?.getState().trusted).toBe(false);
+    expect(fake.state.outlineRegistration.provider.getChildren()[0].node.title).toBe('Intro');
+    fake.state.quickPickHandler = (items: any[]) => items.find(item => item.value === 'xelatex');
+    const before = find('project', 'engine');
+    await runCommand('texpane.selectEngine', before);
+    expect(find('project', 'engine').label).toBe('XeLaTeX');
+    setVisibleEditors([editor], editor);
+    await waitFor(() => view('project').description === 'two');
+    await runCommand('texpane.selectEngine', before);
+    expect(find('project', 'engine').label).toBe('pdfLaTeX');
+    await click(find('project', 'engine'));
+    expect(find('project', 'engine').label).toBe('XeLaTeX');
+  });
+
+  it('counts lazily, reuses the report, and only reads selected text with selection scope visible', async () => {
+    const root = await makeProject('words');
+    await writeText(root, 'main.tex', MAIN_TEX);
+    const counter = vi.spyOn(ProjectWordCounter.prototype, 'count');
+    const setup = await startHost({ folders: [{ uri: localUri(root) }] });
+    const editor = makeEditor(makeDoc(localUri(path.join(root, 'main.tex')), MAIN_TEX));
+    editor.selection = new fake.api.Selection(3, 0, 3, 8);
+    editor.document.offsetAt = (p: any) => p.character;
+    editor.document.getText = vi.fn(() => 'One two 中文');
+    setVisibleEditors([editor], editor);
+    const words = view('wordCountView');
+    expect(counter).not.toHaveBeenCalled();
+    words.setVisible(true);
+    await waitFor(() => !!find('wordCountView', 'en'));
+    const categories = find('wordCountView', 'categories');
+    expect(categories.collapsibleState).toBe(fake.api.TreeItemCollapsibleState.Collapsed);
+    expect(words.provider.getChildren(categories).some((r: any) => r.label === EN.categoryLabels.body)).toBe(true);
+    const section = words.provider.getChildren(find('wordCountView', 'sections'))[0];
+    expect(section.command.arguments[0]).toMatchObject({ file: 'main.tex', line: 3 });
+    fake.state.quickPickHandler = (items: any[]) => items.filter(i => i.value === 'headings');
+    await runCommand('texpane.selectWordCategories');
+    expect(find('wordCountView', 'en').description).toBe('1');
+    fake.state.quickPickHandler = (items: any[]) => items.filter(i => i.value === 'body');
+    await runCommand('texpane.selectWordCategories');
+    words.setVisible(false);
+    expect(words.description).toContain('words');
+    words.setVisible(true);
+    expect(words.description).toBeUndefined();
+    await setup.sessions[0]!.updateConfig({ engine: 'lualatex' });
+    await sleep(390);
+    expect(counter).toHaveBeenCalledTimes(1);
+    fake.state.quickPickHandler = (items: any[]) => items.find(i => i.value === 'file');
+    await click(find('wordCountView', 'scope'));
+    await waitFor(() => !!find('wordCountView', 'en'));
+    expect(counter).toHaveBeenLastCalledWith('main.tex', false);
+    expect(editor.document.getText).not.toHaveBeenCalled();
+    words.setVisible(false);
+    fake.state.quickPickHandler = (items: any[]) => items.find(i => i.value === 'selection');
+    await runCommand('texpane.selectWordScope');
+    expect(editor.document.getText).not.toHaveBeenCalled();
+    words.setVisible(true);
+    await waitFor(() => find('wordCountView', 'en')?.description === '2');
+    expect(find('wordCountView', 'zh').description).toBe('2');
+    editor.selection = new fake.api.Selection(3, 0, 3, 0);
+    for (const listener of fake.state.selectionListeners) listener({ textEditor: editor });
+    await waitFor(() => find('wordCountView', 'message')?.label === EN.sidebar.noSelection);
+    expect(editor.document.getText).toHaveBeenCalledTimes(1);
+    expect(counter).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('word counts', () => {
   it('shows project word counts with details in the output channel', async () => {
     const root = await makeProject('proj');
@@ -1983,8 +2267,9 @@ describe('word counts', () => {
     const fileTally = tallyStats(fileReport.stats, EN);
     const info = fake.state.messages.filter((message: any) => message.kind === 'info').at(-1)!;
     expect(info.args[0]).toBe(EN.wordCountSummaryInfo(EN.wordCountSummary(fileTally.en, fileTally.zh)));
-    const text = fake.state.outputChannels[0].lines.join('\n');
-    expect(text).toContain(EN.wordCountHeader('proj', `${EN.scopeFile}: sections/a.tex`));
+    expect(fake.state.outputChannels[0].lines.join('\n')).not.toContain(
+      EN.wordCountHeader('proj', `${EN.scopeFile}: sections/a.tex`)
+    );
 
     const infoCount = fake.state.messages.filter((message: any) => message.kind === 'info').length;
     fake.state.quickPickHandler = () => undefined;
@@ -2001,6 +2286,7 @@ describe('word counts', () => {
     });
     const report = await new ProjectWordCounter(setup.sessions[0]!).count();
     const tally = tallyStats(report.stats, ZH);
+    fake.state.infoHandler = () => ZH.showDetails;
     await runCommand('texpane.wordCount');
     const info = fake.state.messages.filter((message: any) => message.kind === 'info').at(-1)!;
     expect(info.args[0]).toBe(ZH.wordCountSummaryInfo(ZH.wordCountSummary(tally.en, tally.zh)));

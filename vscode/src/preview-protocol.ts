@@ -9,12 +9,12 @@ export const PREVIEW_CHUNK_BYTES = 256 * 1024;
 export const MAX_PREVIEW_PDF_BYTES = 256 * 1024 * 1024;
 /** Largest user-facing notice text accepted in either direction. */
 export const MAX_NOTICE_LENGTH = 2000;
-export const MAX_PROJECT_FILE_LENGTH = 1024;
+const MAX_PROJECT_FILE_LENGTH = 1024;
 export const MAX_SYNC_PAGE = 10_000;
 export const MAX_SYNC_POINTS = 20_000;
 
 /** Mirrors the core revision identifier format. */
-export const PREVIEW_REVISION_PATTERN = /^[a-z0-9][a-z0-9-]{3,63}$/;
+const PREVIEW_REVISION_PATTERN = /^[a-z0-9][a-z0-9-]{3,63}$/;
 
 export type PreviewCompileStatus = 'idle' | 'queued' | 'running' | 'success' | 'error' | 'stopped';
 export type PreviewNoticeTone = 'info' | 'error';
@@ -40,6 +40,19 @@ export interface PreviewViewState {
   compileQueued: boolean;
 }
 
+/** Use the same rule for the toolbar and the host's live session check. */
+export function buildAction(state: PreviewViewState | null): 'compile' | 'stop' | null {
+  if (!state?.trusted) return null;
+  if (
+    state.compileRunning ||
+    state.compileQueued ||
+    state.compileStatus === 'running' ||
+    state.compileStatus === 'queued'
+  )
+    return 'stop';
+  return state.hasMain ? 'compile' : null;
+}
+
 export interface PreviewHighlight {
   rev: string;
   page: number;
@@ -61,6 +74,8 @@ export type HostToWebviewMessage =
 export type WebviewToHostMessage =
   | { type: 'ready' }
   | { type: 'refresh' }
+  | { type: 'compile' }
+  | { type: 'stop' }
   | { type: 'reverse-sync'; rev: string; page: number; x: number; y: number }
   | { type: 'loaded'; rev: string }
   | { type: 'load-failed'; rev: string };
@@ -146,6 +161,9 @@ export function parseWebviewMessage(raw: unknown): WebviewToHostMessage | null {
       return { type: 'ready' };
     case 'refresh':
       return { type: 'refresh' };
+    case 'compile':
+    case 'stop':
+      return Object.keys(raw).length === 1 ? { type: raw.type } : null;
     case 'loaded':
       return isValidRevision(raw.rev) ? { type: 'loaded', rev: raw.rev } : null;
     case 'load-failed':

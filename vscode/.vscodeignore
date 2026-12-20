@@ -5,9 +5,15 @@
 !package.nls.json
 !package.nls.zh-cn.json
 !README.md
+!CHANGELOG.md
 !LICENSE
 !THIRD_PARTY_NOTICES.txt
 !icon.png
+!activity.svg
+!icons/preview-light.svg
+!icons/preview-dark.svg
+!icons/locate-pdf-light.svg
+!icons/locate-pdf-dark.svg
 !dist/extension.cjs
 !dist/preview.js
 !dist/preview.css

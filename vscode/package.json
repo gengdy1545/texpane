@@ -9,11 +9,20 @@
     "type": "git",
     "url": "https://github.com/gengdy1545/texpane"
   },
+  "homepage": "https://github.com/gengdy1545/texpane/blob/master/docs/vscode.md",
+  "bugs": {
+    "url": "https://github.com/gengdy1545/texpane/issues"
+  },
+  "galleryBanner": {
+    "color": "#0e4746",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.150.0"
   },
   "categories": [
-    "Other"
+    "Programming Languages",
+    "Visualization"
   ],
   "keywords": [
     "latex",
@@ -47,7 +56,11 @@
       {
         "command": "texpane.openPreview",
         "title": "%command.openPreview.title%",
-        "category": "%command.category%"
+        "category": "%command.category%",
+        "icon": {
+          "light": "icons/preview-light.svg",
+          "dark": "icons/preview-dark.svg"
+        }
       },
       {
         "command": "texpane.compile",
@@ -62,17 +75,20 @@
       {
         "command": "texpane.selectMain",
         "title": "%command.selectMain.title%",
-        "category": "%command.category%"
+        "category": "%command.category%",
+        "icon": "$(edit)"
       },
       {
         "command": "texpane.selectEngine",
         "title": "%command.selectEngine.title%",
-        "category": "%command.category%"
+        "category": "%command.category%",
+        "icon": "$(edit)"
       },
       {
         "command": "texpane.selectCompileMode",
         "title": "%command.selectCompileMode.title%",
-        "category": "%command.category%"
+        "category": "%command.category%",
+        "icon": "$(edit)"
       },
       {
         "command": "texpane.toggleCompilation",
@@ -82,19 +98,143 @@
       {
         "command": "texpane.forwardSync",
         "title": "%command.forwardSync.title%",
-        "category": "%command.category%"
+        "category": "%command.category%",
+        "icon": {
+          "light": "icons/locate-pdf-light.svg",
+          "dark": "icons/locate-pdf-dark.svg"
+        }
       },
       {
         "command": "texpane.wordCount",
         "title": "%command.wordCount.title%",
         "category": "%command.category%"
+      },
+      {
+        "command": "texpane.selectProject",
+        "title": "%command.selectProject.title%",
+        "category": "%command.category%",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "texpane.refreshProjects",
+        "title": "%command.refreshProjects.title%",
+        "category": "%command.category%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "texpane.selectWordScope",
+        "title": "%command.selectWordScope.title%",
+        "category": "%command.category%"
+      },
+      {
+        "command": "texpane.selectWordCategories",
+        "title": "%command.selectWordCategories.title%",
+        "category": "%command.category%",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "texpane.refreshWordCount",
+        "title": "%command.refreshWordCount.title%",
+        "category": "%command.category%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "texpane.showLog",
+        "title": "%command.showLog.title%",
+        "category": "%command.category%",
+        "icon": "$(output)"
       }
     ],
     "views": {
-      "explorer": [
+      "texpane": [
+        {
+          "id": "texpane.project",
+          "name": "%view.project.name%",
+          "initialSize": 1
+        },
         {
           "id": "texpane.outline",
-          "name": "%view.outline.name%"
+          "name": "%view.outline.name%",
+          "initialSize": 14
+        },
+        {
+          "id": "texpane.wordCountView",
+          "name": "%view.wordCountView.name%",
+          "visibility": "collapsed",
+          "initialSize": 1
+        },
+        {
+          "id": "texpane.diagnostics",
+          "name": "%view.diagnostics.name%",
+          "visibility": "collapsed",
+          "initialSize": 1
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "texpane",
+          "title": "TeXPane",
+          "icon": "activity.svg"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "texpane.selectProject",
+          "when": "view == texpane.project && texpane.multipleProjects",
+          "group": "navigation@0"
+        },
+        {
+          "command": "texpane.refreshProjects",
+          "when": "view == texpane.project",
+          "group": "navigation@1"
+        },
+        {
+          "command": "texpane.selectWordCategories",
+          "when": "view == texpane.wordCountView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "texpane.refreshWordCount",
+          "when": "view == texpane.wordCountView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "texpane.showLog",
+          "when": "view == texpane.diagnostics",
+          "group": "navigation@5"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "texpane.openPreview",
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && resourceExtname =~ /^\\.tex$/i",
+          "group": "navigation@1"
+        },
+        {
+          "command": "texpane.forwardSync",
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && resourceExtname =~ /^\\.tex$/i && resourcePath in texpane.synctexSources",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "texpane.selectMain",
+          "when": "view == texpane.project && viewItem == texpane.main",
+          "group": "inline"
+        },
+        {
+          "command": "texpane.selectEngine",
+          "when": "view == texpane.project && viewItem == texpane.engine",
+          "group": "inline"
+        },
+        {
+          "command": "texpane.selectCompileMode",
+          "when": "view == texpane.project && viewItem == texpane.mode",
+          "group": "inline"
         }
       ]
     }

@@ -26,6 +26,8 @@ export class TexPanePreview implements vscode.Disposable {
 
     const adapted: PreviewSession = {
       getPdfInfo: () => session.getPdfInfo(),
+      compile: () => session.enqueueCompile('manual'),
+      stop: () => session.stopCompile(),
       getState: () => {
         const state = session.getState();
         return {
