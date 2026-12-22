@@ -1,6 +1,6 @@
 {
   "name": "texpane",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "LaTeX editing, compilation and PDF preview for Orca and VS Code, locally or on a remote project host.",

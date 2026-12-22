@@ -1,5 +1,9 @@
 # TeXPane for VS Code
 
+## 0.2.1
+
+- This package follows the TeXPane 0.2.1 release. The fixes apply to Orca only. VS Code features and settings are unchanged.
+
 ## 0.2.0
 
 - Open a PDF beside the native editor and use SyncTeX to move between a source line and its position on the page.
