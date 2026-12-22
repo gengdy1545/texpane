@@ -2194,6 +2194,7 @@ test('mounted worker and bundled panel require selecting the only unlisted Envir
   });
   const cli = await installCliDouble(
     cliWorld({
+      local: { rows: [], scope: { hostIds: [], omittedHostIds: ['local'] } },
       paired: {
         rows: [{ id: 'ws-unlisted', hostId: 'local', path: '/srv/unlisted' }],
         scope: { hostIds: ['local'], omittedHostIds: [] }

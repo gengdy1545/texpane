@@ -9,7 +9,7 @@ The Orca plugin connects an Orca Desktop workspace to a project on another machi
 - Orca Desktop 1.4.313 or later with its matching Orca CLI. TeXPane reads Orca host, environment and worktree metadata through the CLI. Orca must recognize the workspace's paired environment as an SSH deployment and report the workspace's exact worktree path. If Orca cannot identify the workspace host, the panel asks you to choose an available SSH environment. If the workspace association is missing, duplicated, stale or incomplete, TeXPane refuses the managed connection instead of guessing.
 - The TeXPane plugin.
 - An OpenSSH client and an explicit `Host` entry in your OpenSSH configuration for the project host. The Orca SSH target name must match that `Host` entry; a `HostName` inside the entry may be the same or a different host name. Configure the entry outside TeXPane; TeXPane uses only the verified Orca SSH target name as the destination and does not guess one. The host must authenticate non-interactively, for example with a key available to your local agent, and its host key must already be trusted in `known_hosts`. The effective configuration must not enable port forwarding or other unsafe SSH options. TeXPane checks the effective configuration with `ssh -G` before connecting.
-- TeX is not needed on the desktop for a remote-only project.
+- You can open a paired workspace directly. No local project or desktop TeX installation is required.
 
 **On the project host**
 
