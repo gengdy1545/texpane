@@ -1,5 +1,9 @@
 # TeXPane for VS Code
 
+## 0.2.2
+
+- This release fixes keyboard search in the Orca editor. VS Code features and settings are unchanged.
+
 ## 0.2.1
 
 - This package follows the TeXPane 0.2.1 release. The fixes apply to Orca only. VS Code features and settings are unchanged.

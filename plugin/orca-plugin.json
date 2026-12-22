@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "texpane",
   "name": "TeXPane",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Edit LaTeX in Orca with local or remote compilation, side-by-side PDF preview, SyncTeX, diagnostics and bilingual word counts.",
   "author": {
     "name": "Dongyang Geng"
