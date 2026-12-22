@@ -1212,6 +1212,27 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                 assert localized.locator("#compileBtn").get_attribute("aria-label") == "编译"
                 assert localized.locator("#compileBtn .build-label").inner_text() == "编译"
                 assert localized.locator("#forwardSyncBtn").get_attribute("aria-label") == "定位 PDF"
+                localized.locator(".cm-content").focus()
+                localized.keyboard.press("ControlOrMeta+f")
+                find = localized.get_by_role("textbox", name="查找")
+                regex = localized.get_by_role("button", name="正则表达式")
+                regex.click()
+                find.fill("[")
+                assert find.get_attribute("aria-invalid") == "true"
+                regex.click()
+                find.fill("MAINFORWARDMARKER")
+                find.press("Enter")
+                localized.wait_for_selector(".cm-searchMatch-selected")
+                assert not localized.locator('input[name="replace"]').is_visible()
+                localized.get_by_role("button", name="展开或收起替换").click()
+                replacement = localized.get_by_role("textbox", name="替换为")
+                replacement.fill("REPLACEDMARKER")
+                replacement.press("Enter")
+                assert "REPLACEDMARKER" in localized.locator(".cm-content").inner_text()
+                replacement.press("Escape")
+                localized.keyboard.press("ControlOrMeta+z")
+                localized.wait_for_function("() => document.querySelector('.cm-content').innerText.includes('MAINFORWARDMARKER')")
+                assert not find.is_visible()
                 localized.close()
                 flow.pages_info.pop()
 

@@ -8,10 +8,11 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  type Panel,
   type DecorationSet
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import {
   HighlightStyle,
   StreamLanguage,
@@ -95,6 +96,7 @@ const paneTheme = EditorView.theme({
 });
 
 export interface EditorCallbacks {
+  createSearchPanel: (view: EditorView) => Panel;
   onChange: () => void;
   onSave: () => void;
   onCursor?: (position: EditorPosition) => void;
@@ -144,6 +146,8 @@ export class TexEditor {
         indentOnInput(),
         bracketMatching(),
         highlightSelectionMatches(),
+        search({ createPanel: callbacks.createSearchPanel }),
+        EditorState.allowMultipleSelections.of(true),
         EditorState.tabSize.of(2),
         this.readOnlyCompartment.of([
           EditorState.readOnly.of(callbacks.readOnly === true),

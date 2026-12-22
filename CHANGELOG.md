@@ -1,5 +1,16 @@
 # Change log
 
+## 0.2.1
+
+### Orca
+
+- Connect to a paired Linux workspace even when no local worktree is open. Returning to the workspace also restores the PDF preview if a focus change interrupted the project read.
+- Find and replace text in a compact toolbar that follows the editor theme and language. Expand replacement controls when needed and select multiple matches at once.
+
+### VS Code
+
+- The VSIX shares the release version. VS Code editing and Remote SSH behavior are unchanged.
+
 ## 0.2.0
 
 ### Orca
