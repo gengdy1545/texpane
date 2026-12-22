@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 2,
+  "id": "texpane",
+  "name": "TeXPane",
+  "version": "0.2.2",
+  "description": "Edit LaTeX in Orca with local or remote compilation, side-by-side PDF preview, SyncTeX, diagnostics and bilingual word counts.",
+  "author": {
+    "name": "Dongyang Geng"
+  },
+  "engines": {
+    "orca": ">=1.4.313"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ],
+  "contributes": {
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "texpane-ssh",
+        "icon": "plug",
+        "text": "TeXPane",
+        "tooltip": "TeXPane SSH"
+      }
+    ],
+    "panels": [
+      {
+        "id": "texpane-panel",
+        "title": "TeXPane",
+        "icon": "file-text",
+        "entry": "dist/panel.mjs",
+        "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "texpane-editor",
+        "title": "TeXPane",
+        "extensions": [
+          ".tex"
+        ],
+        "entry": "dist/editor/index.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ]
+  },
+  "screenshots": [
+    {
+      "path": "screenshots/editor-light.png",
+      "alt": "TeXPane showing the English example source beside its compiled PDF in the light theme",
+      "theme": "light"
+    },
+    {
+      "path": "screenshots/editor-dark.png",
+      "alt": "TeXPane showing the English example source beside its compiled PDF in the dark theme",
+      "theme": "dark"
+    }
+  ],
+  "license": "MIT",
+  "icon": "icon.png",
+  "cover": {
+    "path": "screenshots/cover.png",
+    "alt": "TeXPane showing the English example note and its workflow diagram beside the LaTeX source."
+  },
+  "repository": "https://github.com/gengdy1545/texpane"
+}
