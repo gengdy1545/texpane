@@ -2,12 +2,17 @@ name: Publish Release
 on:
   workflow_dispatch:
     inputs:
+      run_id:
+        description: Successful master CI run ID
+        required: true
+        type: string
       tag:
-        description: 'Leave blank to build a candidate. To publish, enter the exact version tag (e.g. v0.2.0).'
-        required: false
+        description: Exact release tag (e.g. v0.2.1)
+        required: true
         type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -15,15 +20,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-    with:
-      retain_candidate: true
-      release_tag: ${{ inputs.tag }}
+  verify:
+    if: github.ref == 'refs/heads/master' && github.repository == 'gengdy1545/texpane'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact: ${{ steps.verify.outputs.artifact }}
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate CI provenance, release notes and packages
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/verify-candidate.mjs
 
   publish:
-    if: inputs.tag != '' && github.ref == 'refs/heads/master' && github.repository == 'gengdy1545/texpane'
-    needs: checks
+    needs: verify
     permissions:
       actions: read
       contents: write
@@ -35,16 +56,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          CANDIDATE_NAME: ${{ needs.checks.outputs.candidate_name }}
-          METADATA_CHECKSUM: ${{ needs.checks.outputs.metadata_checksum }}
+          ARTIFACT: ${{ needs.verify.outputs.artifact }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test -n "$CANDIDATE_NAME" && test -n "$METADATA_CHECKSUM"
-          gh run download "$GITHUB_RUN_ID" -n "$CANDIDATE_NAME"
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > candidate.zip
+          echo "$DIGEST  candidate.zip" | sha256sum -c -
+          unzip -q candidate.zip
           zip="texpane-${TAG#v}-orca.zip"
           vsix="texpane-${TAG#v}.vsix"
-          test "$(sha256sum SHA256SUMS NOTES.md | sha256sum | cut -d' ' -f1)" = "$METADATA_CHECKSUM"
           sha256sum -c SHA256SUMS
           unzip -q "$zip" -d plugin
           test "$(jq -r .version plugin/orca-plugin.json)" = "${TAG#v}"

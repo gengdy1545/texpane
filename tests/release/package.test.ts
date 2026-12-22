@@ -74,3 +74,56 @@ describe('distribution checksums', () => {
     await expect(verifyReleaseChecksums(dir, version)).rejects.toThrow(/Invalid release asset/);
   });
 });
+
+describe('release candidate provenance', () => {
+  const repo = 'owner/project';
+  const sha = 'a'.repeat(40);
+  const run = {
+    id: 10,
+    repository: { full_name: repo },
+    head_repository: { full_name: repo },
+    path: '.github/workflows/ci.yml',
+    event: 'push',
+    head_branch: 'master',
+    head_sha: sha,
+    status: 'completed',
+    conclusion: 'success'
+  };
+  const artifact = {
+    id: 12,
+    workflow_run: { id: 10, head_sha: sha },
+    expired: false,
+    name: 'texpane-candidate-' + sha,
+    digest: 'sha256:' + 'b'.repeat(64)
+  };
+  it.each(['push', 'workflow_dispatch'])('accepts a successful master %s', event => {
+    expect(release.selectCandidate({ ...run, event }, [artifact], repo, sha)).toEqual({
+      id: 12,
+      digest: 'b'.repeat(64)
+    });
+  });
+  it('rejects forks, other workflows, pull requests, stale builds and failed runs', () => {
+    for (const change of [
+      { head_repository: { full_name: 'fork/project' } },
+      { path: '.github/workflows/quality.yml' },
+      { event: 'pull_request' },
+      { head_branch: 'feature' },
+      { head_sha: 'other' },
+      { status: 'in_progress' },
+      { conclusion: 'failure' }
+    ]) {
+      expect(() => release.selectCandidate({ ...run, ...change }, [artifact], repo, sha)).toThrow(/master CI/);
+    }
+  });
+  it('rejects missing, ambiguous, expired and mismatched artifacts', () => {
+    for (const artifacts of [
+      [],
+      [artifact, artifact],
+      [{ ...artifact, expired: true }],
+      [{ ...artifact, workflow_run: { id: 11, head_sha: sha } }],
+      [{ ...artifact, digest: 'invalid' }]
+    ]) {
+      expect(() => release.selectCandidate(run, artifacts, repo, sha)).toThrow(/artifact/);
+    }
+  });
+});

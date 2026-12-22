@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { packageVscode } from './package-vscode.mjs';
 import { files, root, stage, verifyLayout } from './plugin-layout.mjs';
-import { releaseAssets, releaseChanges, releaseChecksums } from './release-layout.mjs';
+import { releaseAssets, releaseChanges, releaseNotes, releaseChecksums } from './release-layout.mjs';
 
 const { version, repository } = await verifyLayout(stage);
 const assets = releaseAssets(version);
@@ -13,18 +13,6 @@ const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8'
 const source = git('rev-parse', 'HEAD');
 const timestamp = Number(git('show', '-s', '--format=%ct', 'HEAD'));
 const output = path.join(root, 'dist', 'release');
-const docs = `${repository}/blob/${source}`;
-const notes = [
-  changes,
-  '## Install',
-  `- **Orca Desktop** · Run \`orca plugin install gengdy1545/texpane@v${version}\` to install \`gengdy1545.texpane\`. Installing the extracted \`${assets.orca}\` folder creates a separate \`local.texpane\` installation. Review the [worker permissions](${docs}/SECURITY.md) before enabling it.`,
-  `- **VS Code** · Choose **Extensions: Install from VSIX…** and select \`${assets.vscode}\`. See the [VS Code guide](${docs}/docs/vscode.md) for Remote SSH.`,
-  '',
-  'Install TeX, latexmk and SyncTeX where your project lives. Enable compilation only for projects you trust.',
-  '',
-  `[Source at build time](${repository}/tree/${source}) · [Getting started](${docs}/docs/getting-started.md) · The version tag contains the installable Orca plugin.`
-].join('\n');
-
 async function packageOrca() {
   // Normalize file modes and ZIP timestamps across umasks and time zones.
   for (const file of files) {
@@ -53,5 +41,5 @@ await packageOrca();
 await packageVscode({ root, outputFile: path.join(output, assets.vscode), sourceDateEpoch: timestamp });
 const checksums = await releaseChecksums(output, version);
 await writeFile(path.join(output, 'SHA256SUMS'), checksums);
-await writeFile(path.join(output, 'NOTES.md'), notes + '\n');
+await writeFile(path.join(output, 'NOTES.md'), releaseNotes(version, changes, source, repository));
 console.log(`TeXPane ${version} from ${source}\n${checksums}`);
