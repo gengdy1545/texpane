@@ -47,3 +47,49 @@ export async function verifyReleaseChecksums(dir, version) {
   const expected = await releaseChecksums(dir, version);
   if (actual !== expected) throw new Error('SHA256SUMS does not match the release assets for ' + version);
 }
+
+export function releaseNotes(version, changes, source, repository) {
+  const assets = releaseAssets(version);
+  const docs = `${repository}/blob/${source}`;
+  return (
+    [
+      changes,
+      '## Install',
+      `- **Orca Desktop** · Run \`orca plugin install gengdy1545/texpane@v${version}\` to install \`gengdy1545.texpane\`. Installing the extracted \`${assets.orca}\` folder creates a separate \`local.texpane\` installation. Review the [worker permissions](${docs}/SECURITY.md) before enabling it.`,
+      `- **VS Code** · Choose **Extensions: Install from VSIX…** and select \`${assets.vscode}\`. See the [VS Code guide](${docs}/docs/vscode.md) for Remote SSH.`,
+      '',
+      'Install TeX, latexmk and SyncTeX where your project lives. Enable compilation only for projects you trust.',
+      '',
+      `[Source at build time](${repository}/tree/${source}) · [Getting started](${docs}/docs/getting-started.md) · The version tag contains the installable Orca plugin.`
+    ].join('\n') + '\n'
+  );
+}
+
+// Accept only artifacts created by this repository's CI on the exact release commit.
+export function selectCandidate(run, artifacts, repo, sha) {
+  if (
+    run.repository.full_name !== repo ||
+    run.head_repository.full_name !== repo ||
+    run.path !== '.github/workflows/ci.yml' ||
+    !['push', 'workflow_dispatch'].includes(run.event) ||
+    run.head_branch !== 'master' ||
+    run.head_sha !== sha ||
+    run.status !== 'completed' ||
+    run.conclusion !== 'success'
+  ) {
+    throw new Error('Expected successful master CI for the current commit');
+  }
+  const matches = artifacts.filter(item => item.name === 'texpane-candidate-' + sha);
+  const [artifact] = matches;
+  if (
+    matches.length !== 1 ||
+    artifact.expired !== false ||
+    !Number.isSafeInteger(artifact.id) ||
+    artifact.workflow_run?.id !== run.id ||
+    artifact.workflow_run.head_sha !== sha ||
+    !/^sha256:[a-f0-9]{64}$/.test(artifact.digest)
+  ) {
+    throw new Error('Expected one verified, unexpired CI artifact');
+  }
+  return { id: artifact.id, digest: artifact.digest.slice(7) };
+}

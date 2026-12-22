@@ -36,6 +36,7 @@ The runner checks that Chromium can deliver animation frames before opening a pr
 | `npm run test:orca` | Validate, inspect, test and check the development plugin after `npm run plugin:package` |
 | `npm run test:vscode` | Extension host behavior, workspace isolation, the preview and VSIX packaging |
 | `npm run test:e2e` | Chromium and PDF checks after `npm run build` and `npm run plugin:package` |
+| `.venv/bin/python tests/browser/search.py` | Run search alone after `npm run plugin:package`. Set `TEXPANE_CHROMIUM` if the browser is outside Playwright's default cache. |
 | `npm run verify` | Static checks, local builds, Vitest and Orca test kit |
 | `npm run release:package` | Build the Orca ZIP and VSIX plus notes and checksums under `dist/release/` |
 | `npm run release:verify` | Verify both checksums, the staged Orca plugin and the packaged VSIX |
@@ -60,7 +61,22 @@ The trace omits workspace identifiers, paths, host names and project content. A 
 
 ## CI and release checks
 
-[CI](../.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The source job includes actionlint. macOS and Linux run the unit suite. Linux also builds the actual packages, runs the managed workspace service on Node.js 22 and runs TeX, the Orca test kit, Chromium and benchmark checks. [Weekly quality checks](../.github/workflows/quality.yml) add coverage, a dependency audit and a second build from an offline install in another time zone.
+[CI](../.github/workflows/ci.yml) runs on pull requests, pushes to `master` and manual dispatch. A feature branch push without a PR does not start a full run. Open a draft PR for early feedback. The source job includes actionlint. macOS and Linux run the unit suite. Linux also builds the actual packages, runs the managed workspace service on Node.js 22 and runs TeX, the Orca test kit, Chromium and benchmark checks. [Weekly quality checks](../.github/workflows/quality.yml) add coverage, a dependency audit and a second build from an offline install in another time zone.
+
+### Required checks and failure diagnosis
+
+Require the following GitHub Actions checks on the default branch. Keep these names in sync with the repository ruleset when editing job names or the OS matrix.
+
+- `Code, documentation and workflows`
+- `Unit tests on ubuntu-24.04`
+- `Unit tests on macos-latest`
+- `TeX, Orca, Chromium and release packages`
+
+Use `gh pr checks NUMBER` to locate the run. For a failed attempt, inspect `gh run view RUN_ID --attempt N` and the job annotations. If no step started and GitHub reports that a hosted runner could not be acquired, retry failed jobs with `gh run rerun RUN_ID --failed`. A cancellation alone can also mean a newer commit superseded the run. For an executed test failure, inspect `gh run view RUN_ID --log-failed` and the browser screenshots, then reproduce the failing suite before retrying. Keep every required check enabled.
+
+The search suite uses synthetic source in the packaged editor. It checks case, whole words, regex errors, navigation and wraparound, multi-selection, single and bulk replacement, undo, focus and read-only behavior. The narrow layout check measures the controls and checks host colors in both themes. The screenshots are diagnostic evidence, without pixel comparisons.
+
+### Release checklist
 
 Before tagging a release, use a clean checkout and a disposable copy of the [example](../examples/texpane).
 
@@ -106,9 +122,9 @@ Install the VSIX in an isolated local profile and in a Remote SSH window. Check 
 
 ## Publish a GitHub release
 
-1. Run **Actions → Publish Release** on `master` with the tag blank. Download the candidate artifact and review both packages, `SHA256SUMS` and `NOTES.md`. This rehearsal has read-only repository permissions.
-2. After sign-off, change the root heading to `## X.Y.Z` and merge it. Run the same workflow with the matching `vX.Y.Z` tag. CI rebuilds and checks the final source revision. A missing, duplicate, empty or unreleased section blocks publication.
-3. The write-enabled job downloads that run's verified candidate, checks the notes and checksum manifest, validates both hashes and confirms the current head of `master`. It creates an annotated tag containing the runnable Orca tree and attaches the Orca ZIP, VSIX and checksums to a GitHub release. The release notes link to the source commit.
+1. Once the release changes have been reviewed, finalize the root heading as `## X.Y.Z` and merge the PR. Wait for **CI** on the new `master` commit to succeed. The integration job retains `texpane-candidate-<commit SHA>` for 14 days. PR and weekly runs cannot supply a release.
+2. Record the CI run ID from the Actions URL. Use `gh run download RUN_ID -n "texpane-candidate-$(git rev-parse origin/master)" -D candidate` after fetching the latest branch. Review both packages, `SHA256SUMS` and `NOTES.md`. If the artifact expired or the branch advanced, run **CI** manually on current `master` and review the new artifact. A full rerun can replace the artifact, so review it again.
+3. To publish, run **Actions → Publish Release** on `master` with that CI run ID and the exact tag `vX.Y.Z`. The read-only job verifies the workflow, repository, event, commit, run result, artifact digest, release notes, package versions and checksums. The publishing job downloads the same artifact by ID, rechecks the digest and current branch head, then creates the installable Orca tag and GitHub release without rebuilding. A draft heading blocks publication.
 4. Verify a fresh installation from the tag and from the VSIX. If publication stopped after the tag push, compare the remote tag to the candidate before completing the release with `gh release create --verify-tag`. Never move a published tag.
 
 ### VS Code Marketplace

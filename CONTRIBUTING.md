@@ -4,6 +4,8 @@ Start with the [development instructions](docs/development.md) and [architecture
 
 Use the [showcase example](examples/texpane) or generate temporary input for a focused test. Include the smallest reproducible example, the relevant engine and expected outcome. Remove identifying paths, document text, access tokens and account information from screenshots and logs.
 
+Open a draft PR to run the full CI suite before review. Feature branch pushes alone skip CI. See [required checks and failure diagnosis](docs/development.md#required-checks-and-failure-diagnosis).
+
 Run `npm run check` and the tests for the changed area. Use `npm run format` to fix formatting. For packaging changes, follow the [release checklist](docs/development.md#ci-and-release-checks). For editor work, record which checks ran in Chromium and which ran in Orca Desktop. Include light and dark screenshots for visual changes. Report security issues privately as described in [Security](SECURITY.md).
 
 ## Maintainer workflow
