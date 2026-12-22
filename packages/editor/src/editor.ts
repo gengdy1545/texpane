@@ -155,6 +155,8 @@ export class TexEditor {
         ]),
         StreamLanguage.define(stex),
         syntaxHighlighting(texHighlight),
+        // A non-editable content element still needs focus for keyboard search.
+        EditorView.contentAttributes.of({ tabindex: '0' }),
         EditorView.lineWrapping,
         paneTheme,
         flashField,

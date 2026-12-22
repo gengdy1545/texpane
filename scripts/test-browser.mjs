@@ -9,6 +9,7 @@ const flows =
     ? [['benchmarks/pdf.py', ...process.argv.slice(3)]]
     : [
         ['tests/browser/orca_flow.py'],
+        ['tests/browser/search.py'],
         ['tests/browser/remote_flow.py'],
         ['tests/browser/long_pdf.py'],
         ['tests/browser/reading_position.py'],
