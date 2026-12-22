@@ -37,15 +37,15 @@ For an offline install, follow the [VSIX instructions](vscode.md#install).
 
 If you install a ZIP or VSIX manually, download the package and `SHA256SUMS` from the same [GitHub release](https://github.com/gengdy1545/texpane/releases).
 
-| Host | Package for 0.2.1 |
+| Host | Package for 0.2.2 |
 | --- | --- |
-| [Orca Desktop](#orca-desktop) | `texpane-0.2.1-orca.zip` |
-| [VS Code](#vs-code) | `texpane-0.2.1.vsix` |
+| [Orca Desktop](#orca-desktop) | `texpane-0.2.2-orca.zip` |
+| [VS Code](#vs-code) | `texpane-0.2.2.vsix` |
 
 In the download folder, set `file` to your package name. Continue only if the result says **OK**.
 
 ```sh
-file=texpane-0.2.1-orca.zip
+file=texpane-0.2.2-orca.zip
 awk -v file="$file" '$2 == file {print}' SHA256SUMS | shasum -a 256 -c -
 ```
 

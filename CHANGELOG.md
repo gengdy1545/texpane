@@ -1,5 +1,19 @@
 # Change log
 
+## 0.2.2
+
+### Orca
+
+- Use Cmd+F or Ctrl+F to search read-only TeX documents. Press Esc to return focus to the source. Editing stays disabled and replacement controls remain hidden.
+
+### VS Code
+
+- The VSIX shares the release version. VS Code features and settings are unchanged.
+
+### Builds and distribution
+
+- Publish the same packages verified by CI on the release commit. The release workflow checks the source revision, package versions, release notes and checksums before publishing.
+
 ## 0.2.1
 
 ### Orca
