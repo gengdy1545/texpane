@@ -1163,6 +1163,21 @@ describe('managed SSH discovery fails closed', () => {
 });
 
 describe('explicit paired desktop-unlisted discovery', () => {
+  it.each([[], ['local']].map(omittedHostIds => ({ omittedHostIds })))(
+    'discovers and revalidates a paired project on an empty desktop with omitted hosts $omittedHostIds',
+    async ({ omittedHostIds }) => {
+      const { deps } = harness(
+        pickedWorld({
+          localWorktrees: [],
+          localScope: { hostIds: [], omittedHostIds }
+        })
+      );
+      const binding = candidate(await discoverManagedTarget(pickedRuntime, deps));
+      expect(binding.projectPath).toBe('/srv/paired-only');
+      expect(await revalidateManagedTarget({ binding }, deps)).toEqual({ status: 'current', binding });
+    }
+  );
+
   it('discovers an explicitly picked paired runtime using only that runtime row', async () => {
     const world = pickedWorld({
       hosts: [
@@ -1385,6 +1400,11 @@ describe('explicit paired desktop-unlisted discovery', () => {
       [{ localScope: { hostIds: ['local'], omittedHostIds: ['local'] } }, 'host_not_covered'],
       [{ localScope: { hostIds: ['local'], omittedHostIds: ['ssh:ssh-target-9'] } }, 'host_not_covered'],
       [{ localScope: { hostIds: [], omittedHostIds: [] } }, 'host_not_covered'],
+      [{ localWorktrees: [], localScope: { hostIds: [], omittedHostIds: ['ssh:other'] } }, 'host_not_covered'],
+      [
+        { localWorktrees: [], localScope: { hostIds: [], omittedHostIds: [] }, worktreeTruncated: true },
+        'worktree_truncated'
+      ],
       [{ localWorktrees: [localWorktreeRow({ id: WORKSPACE_ID, hostId: '' })] }, 'invalid_cli_output']
     ];
     for (const [overrides, reason] of cases) {

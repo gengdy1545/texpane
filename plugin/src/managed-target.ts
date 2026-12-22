@@ -919,8 +919,13 @@ async function discoverDesktopUnlisted(
 }
 
 function assertLocalInventoryComplete(list: ParsedWorktreeList): void {
-  if (list.omittedHostIds.length > 0) fail('host_not_covered');
-  if (!list.hostIds.includes('local')) fail('host_not_covered');
+  // Orca derives hostIds from returned rows, so an empty desktop can list
+  // local as omitted. fetchLocalWorktrees already checked count and truncation.
+  const { worktrees, hostIds, omittedHostIds } = list;
+  if (worktrees.length === 0 && hostIds.length === 0) {
+    if (omittedHostIds.length === 0 || (omittedHostIds.length === 1 && omittedHostIds[0] === 'local')) return;
+  }
+  if (omittedHostIds.length > 0 || !hostIds.includes('local')) fail('host_not_covered');
 }
 
 async function discoverDesktopUnlistedPicked(

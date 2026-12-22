@@ -649,7 +649,7 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
   }
 }
 
-async function refreshState(): Promise<void> {
+async function refreshState(retryCancelled = true): Promise<void> {
   const ws = workspaceId;
   const binding = initSeq;
   if (!ws) return;
@@ -661,6 +661,11 @@ async function refreshState(): Promise<void> {
     applyState(state);
   } catch (err) {
     if (disposed || workspaceId !== ws || binding !== initSeq) return;
+    // The frame may become visible just before Orca announces focus. That event
+    // invalidates in-flight reads until the worker verifies the same workspace again.
+    if (retryCancelled && remoteWorkspace && remoteConnected && errorCode(err) === 'cancelled') {
+      return refreshState(false);
+    }
     if (remoteWorkspace && errorCode(err) === 'remote_not_connected') {
       handleRemoteDisconnected();
     } else if (!bindNotice) {
