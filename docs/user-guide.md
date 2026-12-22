@@ -29,6 +29,17 @@ Orca owns the document and disk saves. Choose TeXPane when opening a `.tex` file
 
 Orca opens `.tex` files in TeXPane by default. An explicit editor choice for a file takes precedence. Click an outline entry or a diagnostic to open its source line. If the file opens in Orca's text editor, switch to TeXPane to follow the pending jump. If edits overlap with changes on disk, review both versions between the conflict markers before saving.
 
+### Find and replace in Orca
+
+Press **Cmd+F** on macOS or **Ctrl+F** on Windows and Linux. Use **Enter** and **Shift+Enter** to move between matches. Toggle **Aa** for case, **ab** for whole words or `.*` for regular expressions. **Select all** selects every match.
+
+Expand the arrow beside the search field to replace one match or all matches. Read-only documents hide the replacement controls. Press **Esc** to return to the source.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.png">
+  <img alt="TeXPane search and replacement controls above the source" src="images/search-light.png">
+</picture>
+
 ## Read and navigate
 
 - Click **→** to highlight the current line in the PDF. Selecting text leaves the preview in place.

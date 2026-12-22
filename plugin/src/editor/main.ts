@@ -1,3 +1,4 @@
+import { createSearchPanel } from './search-panel.js';
 import { zhCN } from './zh-CN.js';
 import { pdfAssets } from '../../../packages/editor/src/pdf-offline.js';
 import { resolveUiLocale } from '../../../packages/editor/src/locale.js';
@@ -1424,6 +1425,7 @@ async function bootstrap(): Promise<void> {
   void syncTypography();
   orcaApi.on?.('editor.typography.changed', syncTypography);
   editor = new TexEditor(editorHost, {
+    createSearchPanel: view => createSearchPanel(view, t),
     readOnly: true,
     bindSave: false,
     onChange: () => {

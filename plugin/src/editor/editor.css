@@ -763,3 +763,105 @@ body.resizing {
     transition: none;
   }
 }
+
+.editor-host .cm-editor .cm-panels-top {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+}
+.tex-find {
+  padding: 6px 8px;
+  font: 12px var(--orca-font-sans, system-ui, sans-serif);
+}
+.tex-find > div,
+.tex-actions,
+.tex-query {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.tex-find > div {
+  flex-wrap: wrap;
+}
+.tex-find > div + div {
+  margin: 5px 0 0 27px;
+}
+.tex-query,
+.tex-find input[name='replace'] {
+  flex: 1 1 144px;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--editor-bg);
+  height: 30px;
+  padding: 2px;
+  gap: 1px;
+}
+.tex-actions {
+  margin-left: auto;
+}
+.tex-find input,
+.tex-find button {
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border: none;
+  padding: 0 5px;
+}
+.tex-find input {
+  flex: 1;
+  min-width: 0;
+  outline: none;
+  font-size: 13px;
+}
+.tex-find input[name='replace'] {
+  padding: 0 7px;
+  flex-basis: 80px;
+}
+.tex-find input::placeholder {
+  color: var(--muted);
+}
+.tex-query:focus-within,
+.tex-find input[name='replace']:focus {
+  border-color: var(--accent);
+}
+.tex-query:has([aria-invalid='true']) {
+  border-color: var(--danger);
+}
+.tex-find button {
+  min-width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tex-find button:hover {
+  background: var(--editor-active-line);
+}
+.tex-find button:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.tex-find button[aria-pressed='true'] {
+  background: var(--selection-bg);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.tex-find .tex-word {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.tex-find .tex-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+.tex-find button[aria-expanded='true'] {
+  transform: rotate(90deg);
+}
+.editor-host .cm-editor .cm-searchMatch {
+  background: var(--warn-soft);
+  border-radius: 2px;
+}
+.editor-host .cm-editor .cm-searchMatch-selected {
+  background: var(--selection-bg);
+  outline: 1px solid var(--accent);
+}

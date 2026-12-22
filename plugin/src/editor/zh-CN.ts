@@ -1,5 +1,17 @@
 // English keys double as the default UI copy. Only values are localized.
 export const zhCN = {
+  Find: '查找',
+  'Replace with': '替换为',
+  'Toggle replace': '展开或收起替换',
+  'Match case': '区分大小写',
+  'Whole word': '全字匹配',
+  'Regular expression': '正则表达式',
+  'Select all': '全选',
+  'Previous match': '上一个',
+  'Next match': '下一个',
+  'Close search': '关闭查找',
+  Replace: '替换',
+  'Replace all': '全部替换',
   'This file did not match a file in the selected project. Check the project, save the file and refresh the preview.':
     '在所选项目中未匹配到当前文件。请检查项目，保存文件后刷新预览。',
   'This workspace cannot be opened as a local project.': '当前工作区无法作为本地项目打开。',
