@@ -1,6 +1,6 @@
 # TeXPane for VS Code
 
-## 0.2.3 (Unreleased)
+## 0.2.3
 
 - This release fixes managed SSH connections in Orca. VS Code features and settings are unchanged.
 

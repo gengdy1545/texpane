@@ -1,6 +1,6 @@
 # Change log
 
-## 0.2.3 (Unreleased)
+## 0.2.3
 
 ### Orca
 
