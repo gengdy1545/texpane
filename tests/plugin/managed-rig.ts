@@ -1,3 +1,4 @@
+import { answerChallenge } from './tunnel-fixture.js';
 // Private fixtures for the managed SSH connection suites: a loopback TeXPane server, a fake Orca
 // host and CLI, and a scripted OpenSSH spawner. Tests drive the production manager unchanged.
 import { EventEmitter } from 'node:events';
@@ -102,6 +103,7 @@ export async function startRemoteServer(initialRoot: string): Promise<RemoteServ
   const streams = new Set<http.ServerResponse>();
   const requests: RemoteServerFixture['requests'] = [];
   const server = http.createServer((req, res) => {
+    if (answerChallenge(req, res, TOKEN)) return;
     requests.push({ url: req.url ?? '', auth: req.headers.authorization });
     if (req.url === '/api/health') {
       jsonResponse(res, 200, { ok: true, name: 'texpane', version: TEXPANE_VERSION, protocol: 2, auth: false });
@@ -386,19 +388,9 @@ export function launchLine(root: string, port: number, overrides: Record<string,
     host: '127.0.0.1',
     projectRoot: root,
     stateDir: '/tmp/texpane-managed-state',
-    version: '0.2.0',
+    version: TEXPANE_VERSION,
     ...overrides
   })}\n`;
-}
-
-export function bindLine(port: number): string {
-  return [
-    `debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}`,
-    `debug1: Local forwarding listening on 127.0.0.1 port ${port}.`,
-    'debug1: channel 0: new port-listener [port listener] (inactive timeout: 0)',
-    'debug1: Entering interactive session.',
-    ''
-  ].join('\n');
 }
 
 export function answerPreflight(call: SpawnCall): void {
@@ -418,9 +410,7 @@ export function standardSpawner(
   return createSpawner(call => {
     if (call.args.includes('-G')) {
       answerPreflight(call);
-    } else if (call.args.includes('-N')) {
-      call.child.stderr.write(bindLine(port));
-    } else {
+    } else if (!call.args.includes('-N')) {
       onLauncher?.(call);
       call.child.stdout.write(launchLine(root, port));
     }
@@ -552,8 +542,7 @@ export async function createManagedRig(options: ManagedRigOptions = {}): Promise
   const route = { root, port: server.port };
   const spawner = createSpawner(call => {
     if (call.args.includes('-G')) answerPreflight(call);
-    else if (call.args.includes('-N')) call.child.stderr.write(bindLine(route.port));
-    else call.child.stdout.write(launchLine(route.root, route.port));
+    else if (!call.args.includes('-N')) call.child.stdout.write(launchLine(route.root, route.port));
   });
   const changes: ManagedRig['changes'] = [];
   const activeCounts: number[] = [];

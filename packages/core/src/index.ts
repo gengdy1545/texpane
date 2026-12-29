@@ -16,3 +16,4 @@ export {
 } from './project-session.js';
 export type { ProjectSessionOptions } from './project-session.js';
 export { WorkspaceSession } from './workspace-session.js';
+export { tunnelProof } from './tunnel-proof.js';

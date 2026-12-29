@@ -55,6 +55,8 @@ export interface NormalizedRemoteEndpoint {
 
 export interface RemoteProjectClientOptions {
   endpoint: RemoteProjectEndpoint;
+  /** Aborted synchronously when the owning SSH session ends. */
+  transportSignal?: AbortSignal;
   /** Exact canonical project root reported by the remote TeXPane service. */
   expectedProjectRoot: string;
   requestTimeoutMs?: number;
@@ -627,7 +629,8 @@ function requestSignal(parent: AbortSignal | undefined, timeoutMs: number): Requ
  * Orca owns the open document and disk saves, and the remote server observes those saves.
  */
 export class RemoteProjectClient {
-  private readonly endpoint: NormalizedRemoteEndpoint;
+  readonly #endpoint: NormalizedRemoteEndpoint;
+  readonly #transportSignal: AbortSignal | undefined;
   private readonly expectedProjectRoot: string;
   private readonly requestTimeoutMs: number;
   private readonly maxResponseBytes: number;
@@ -637,7 +640,8 @@ export class RemoteProjectClient {
     if (!options || typeof options !== 'object') {
       throw new RemoteProjectError('invalid_options', 'Remote project client options are required.');
     }
-    this.endpoint = normalizeRemoteEndpoint(options.endpoint);
+    this.#endpoint = normalizeRemoteEndpoint(options.endpoint);
+    this.#transportSignal = options.transportSignal;
     this.expectedProjectRoot = normalizeExpectedProjectRoot(options.expectedProjectRoot);
     const timeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0 || timeout > 600_000) {
@@ -653,7 +657,7 @@ export class RemoteProjectClient {
 
   /** The forwarded loopback origin; the bearer token is never exposed. */
   get origin(): string {
-    return this.endpoint.origin;
+    return this.#endpoint.origin;
   }
 
   /** Exact remote project root this client is bound to. */
@@ -676,8 +680,8 @@ export class RemoteProjectClient {
     return this.connectedIdentity!;
   }
 
-  async getState(): Promise<ProjectState> {
-    return this.remember(this.verifyState(await this.requestJson('GET', 'api/state')));
+  async getState(signal?: AbortSignal): Promise<ProjectState> {
+    return this.remember(this.verifyState(await this.requestJson('GET', 'api/state', undefined, { signal })));
   }
 
   async refresh(): Promise<ProjectState> {
@@ -934,30 +938,18 @@ export class RemoteProjectClient {
     }
     const sleep = options.sleep ?? defaultSleep;
     const stop = new AbortController();
-    let active = true;
-    const onParentAbort = () => stop.abort();
-    if (options.signal) {
-      if (options.signal.aborted) stop.abort();
-      else options.signal.addEventListener('abort', onParentAbort, { once: true });
-    }
-    const close = () => {
-      if (!active) return;
-      active = false;
-      stop.abort();
-    };
-    void this.runWatch(handlers, stop.signal, () => active, { initial, maximum, sleep })
-      .catch(() => undefined)
-      .finally(() => {
-        active = false;
-        options.signal?.removeEventListener('abort', onParentAbort);
-      });
-    return { close };
+    const signal = this.sessionSignal(stop.signal, options.signal);
+    void this.runWatch(handlers, signal, { initial, maximum, sleep }).catch(() => undefined);
+    return { close: () => stop.abort() };
+  }
+
+  private sessionSignal(...signals: (AbortSignal | undefined)[]): AbortSignal {
+    return AbortSignal.any([this.#transportSignal, ...signals].filter(signal => signal !== undefined));
   }
 
   private async runWatch(
     handlers: RemoteWatchHandlers,
     signal: AbortSignal,
-    isActive: () => boolean,
     timing: {
       initial: number;
       maximum: number;
@@ -965,11 +957,11 @@ export class RemoteProjectClient {
     }
   ): Promise<void> {
     let delay = timing.initial;
-    while (!signal.aborted && isActive()) {
+    while (!signal.aborted) {
       try {
         // Revalidate protocol capability, identity and authentication before every attempt.
-        await this.preflight();
-        await this.getState();
+        await this.preflight(signal);
+        await this.getState(signal);
         const opened = await this.openEventStream(signal);
         try {
           const { response } = opened;
@@ -997,13 +989,13 @@ export class RemoteProjectClient {
           delay = timing.initial;
           handlers.onConnected?.();
           await this.consumeEventStream(response, handlers, signal);
-          if (signal.aborted || !isActive()) return;
+          if (signal.aborted) return;
           handlers.onDisconnected?.(new RemoteProjectError('stream_closed', 'The remote event stream closed.'));
         } finally {
           opened.release();
         }
       } catch (err) {
-        if (signal.aborted || !isActive()) return;
+        if (signal.aborted) return;
         const remoteError =
           err instanceof RemoteProjectError
             ? err
@@ -1014,7 +1006,7 @@ export class RemoteProjectClient {
         }
         handlers.onDisconnected?.(remoteError);
       }
-      if (signal.aborted || !isActive()) return;
+      if (signal.aborted) return;
       await timing.sleep(delay, signal);
       delay = Math.min(timing.maximum, Math.max(timing.initial, delay > 0 ? delay * 2 : timing.initial));
     }
@@ -1023,9 +1015,9 @@ export class RemoteProjectClient {
   private async openEventStream(signal: AbortSignal): Promise<{ response: Response; release: () => void }> {
     const request = requestSignal(signal, this.requestTimeoutMs);
     try {
-      const response = await fetch(`${this.endpoint.baseUrl}api/events`, {
+      const response = await fetch(`${this.#endpoint.baseUrl}api/events`, {
         method: 'GET',
-        headers: { Accept: 'text/event-stream', Authorization: `Bearer ${this.endpoint.token}` },
+        headers: { Accept: 'text/event-stream', Authorization: `Bearer ${this.#endpoint.token}` },
         redirect: 'manual',
         signal: request.controller.signal
       });
@@ -1120,8 +1112,8 @@ export class RemoteProjectClient {
     }
   }
 
-  private async preflight(): Promise<void> {
-    const health = await this.requestJson('GET', 'api/health', undefined, { authenticated: false });
+  private async preflight(signal?: AbortSignal): Promise<void> {
+    const health = await this.requestJson('GET', 'api/health', undefined, { authenticated: false, signal });
     if (health.ok !== true || health.name !== 'texpane') {
       throw new RemoteProjectError('not_texpane', messageFor('not_texpane', 200));
     }
@@ -1138,7 +1130,7 @@ export class RemoteProjectClient {
 
   private remember(state: ProjectState): ProjectState {
     this.identity = {
-      origin: this.endpoint.origin,
+      origin: this.#endpoint.origin,
       projectRoot: state.projectRoot,
       projectName: state.projectName,
       serverVersion: TEXPANE_VERSION
@@ -1202,17 +1194,19 @@ export class RemoteProjectClient {
     body?: unknown,
     options: RequestOptions = {}
   ): Promise<Record<string, unknown>> {
-    const request = requestSignal(options.signal, this.requestTimeoutMs);
+    const signal = this.sessionSignal(options.signal);
+    if (signal?.aborted) throw new RemoteProjectError('aborted', messageFor('aborted', 0));
+    const request = requestSignal(signal, this.requestTimeoutMs);
     const classify = (err: unknown): RemoteProjectError => {
       if (err instanceof RemoteProjectError) return err;
-      if (options.signal?.aborted) return new RemoteProjectError('aborted', messageFor('aborted', 0));
+      if (signal?.aborted) return new RemoteProjectError('aborted', messageFor('aborted', 0));
       if (request.timedOut()) return new RemoteProjectError('timeout', messageFor('timeout', 0));
       return new RemoteProjectError('unreachable', messageFor('unreachable', 0));
     };
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (options.authenticated !== false) {
-        headers.Authorization = `Bearer ${this.endpoint.token}`;
+        headers.Authorization = `Bearer ${this.#endpoint.token}`;
       }
       if (options.generation !== undefined) {
         headers['X-TexPane-Generation'] = String(options.generation);
@@ -1223,7 +1217,7 @@ export class RemoteProjectClient {
         headers['X-TexPane-Request'] = '1';
         payload = JSON.stringify(body ?? {});
       }
-      const response = await fetch(`${this.endpoint.baseUrl}${path.replace(/^\//, '')}`, {
+      const response = await fetch(`${this.#endpoint.baseUrl}${path.replace(/^\//, '')}`, {
         method,
         headers,
         body: payload,

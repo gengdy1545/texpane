@@ -1,11 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import {
-  RemoteProjectClient,
-  normalizeRemoteEndpoint,
-  type RemoteProjectClientOptions,
-  type RemoteProjectEndpoint
-} from './remote-project-client';
+import { verifyTunnel } from './tunnel-probe';
+import { RemoteProjectClient, normalizeRemoteEndpoint, type RemoteProjectEndpoint } from './remote-project-client';
 
 /** Error codes for the managed SSH transport lifecycle. Messages are fixed and contain no remote data. */
 export type ManagedSshErrorCode =
@@ -165,16 +161,11 @@ interface ManagedSshClientOptions {
   maxResponseBytes?: number;
 }
 
-/**
- * Live managed transport. The endpoint token stays in memory and is exposed only through the
- * typed endpoint getter and `createClient`; it is not enumerable and never enters notifications.
- */
+/** The launch credential stays private to the transport and its session-bound clients. */
 export interface ManagedSshConnection {
   readonly origin: string;
   readonly port: number;
   readonly projectRoot: string;
-  /** Verified loopback endpoint for RemoteProjectClient. The token is never logged or serialized. */
-  readonly endpoint: RemoteProjectEndpoint;
   readonly closed: boolean;
   /** Resolves once the connection has ended and both SSH processes have been terminated. */
   readonly exited: Promise<ManagedSshExit>;
@@ -205,7 +196,6 @@ const MAX_LAUNCH_STDOUT_BYTES = 64 * 1024;
 const MAX_SSH_G_OUTPUT_BYTES = 256 * 1024;
 const MAX_SSH_G_STDERR_BYTES = 256 * 1024;
 const MAX_SSH_G_LINE_CHARS = 16 * 1024;
-const MAX_STDERR_LINE_CHARS = 8192;
 const SAFE_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 
 function isSafeDestination(value: unknown): value is string {
@@ -217,8 +207,6 @@ function isSafeDestination(value: unknown): value is string {
   );
 }
 const SAFE_VERSION_RE = /^[\x21-\x7e]+$/;
-const TUNNEL_PORT_LISTENER_RE = /^debug1: channel 0: new port-listener \[port listener\] \(inactive timeout: 0\)$/;
-const TUNNEL_ENTERING_SESSION = 'debug1: Entering interactive session.';
 
 // Ports refused by browsers/HTTP stacks plus privileged and well-known service ports.
 const REFUSED_PORTS = new Set([
@@ -411,7 +399,7 @@ function connectTimeoutSeconds(connectTimeoutMs: number): number {
   return Math.max(1, Math.min(600, Math.ceil(connectTimeoutMs / 1000)));
 }
 
-function commonSshArgs(connectTimeoutMs: number, logLevel: 'ERROR' | 'DEBUG1'): string[] {
+function commonSshArgs(connectTimeoutMs: number): string[] {
   return [
     '-T',
     '-o',
@@ -441,7 +429,7 @@ function commonSshArgs(connectTimeoutMs: number, logLevel: 'ERROR' | 'DEBUG1'): 
     '-o',
     'RequestTTY=no',
     '-o',
-    `LogLevel=${logLevel}`,
+    'LogLevel=ERROR',
     '-o',
     `ConnectTimeout=${connectTimeoutSeconds(connectTimeoutMs)}`
   ];
@@ -451,7 +439,7 @@ function preflightArgs(config: NormalizedSpec): string[] {
   return [
     '-v',
     '-G',
-    ...commonSshArgs(config.connectTimeoutMs, 'ERROR'),
+    ...commonSshArgs(config.connectTimeoutMs),
     '-o',
     'ExitOnForwardFailure=yes',
     '-o',
@@ -463,7 +451,7 @@ function preflightArgs(config: NormalizedSpec): string[] {
 
 function launcherArgs(config: NormalizedSpec): string[] {
   return [
-    ...commonSshArgs(config.connectTimeoutMs, 'ERROR'),
+    ...commonSshArgs(config.connectTimeoutMs),
     '-o',
     'ClearAllForwardings=yes',
     '--',
@@ -475,8 +463,7 @@ function launcherArgs(config: NormalizedSpec): string[] {
 function tunnelArgs(config: NormalizedSpec, port: number): string[] {
   return [
     '-N',
-    '-v',
-    ...commonSshArgs(config.connectTimeoutMs, 'DEBUG1'),
+    ...commonSshArgs(config.connectTimeoutMs),
     '-o',
     'ExitOnForwardFailure=yes',
     '-o',
@@ -641,49 +628,6 @@ async function terminateProcess(process: TrackedProcess | null, timeoutMs: numbe
   await waitForProcessEnd(process, timeoutMs);
 }
 
-function classifyTunnelLine(
-  line: string,
-  state: number,
-  expectedConnections: string,
-  expectedListening: string
-): 'ignore' | 'fail' | number {
-  if (
-    line.startsWith('bind [') ||
-    line.startsWith('channel_setup_fwd_listener_tcpip: cannot listen to port:') ||
-    line === 'Could not request local forwarding.' ||
-    /^debug1: [Rr]emote (?:connections|forward)/.test(line)
-  ) {
-    return 'fail';
-  }
-  if (line.startsWith('debug1: Local connections to ')) {
-    return state === 0 && line === expectedConnections ? 1 : 'fail';
-  }
-  if (line.startsWith('debug1: Local forwarding listening on ')) {
-    return state === 1 && line === expectedListening ? 2 : 'fail';
-  }
-  if (/^debug1: channel \d+: new port-listener\b/.test(line)) {
-    return state === 2 && TUNNEL_PORT_LISTENER_RE.test(line) ? 3 : 'fail';
-  }
-  if (line.startsWith('debug1: Entering interactive session')) {
-    return state === 3 && line === TUNNEL_ENTERING_SESSION ? 4 : 'fail';
-  }
-  return 'ignore';
-}
-
-type ParsedSshConfig = Map<string, string[]>;
-
-function parseSshConfigLine(line: string, config: ParsedSshConfig): void {
-  const trimmed = line.trim();
-  if (trimmed.length === 0) return;
-  const separator = trimmed.search(/\s/);
-  const key = (separator === -1 ? trimmed : trimmed.slice(0, separator)).toLowerCase();
-  const value = separator === -1 ? '' : trimmed.slice(separator + 1).trim();
-  const values = config.get(key);
-  if (values) values.push(value);
-  else config.set(key, [value]);
-}
-
-const LITERAL_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 const DESTINATION_DIAGNOSTIC_RE = /^debug1: (.+?) line ([1-9][0-9]*): Applying options for ([^\r\n]+)$/;
 
 function isAuthenticConfigPath(value: string): boolean {
@@ -707,25 +651,13 @@ function isDestinationDiagnostic(line: string, destination: string): boolean {
   const configPath = match[1]!;
   const hostPattern = match[3]!;
   if (!isAuthenticConfigPath(configPath)) return false;
-  if (!LITERAL_HOST_RE.test(hostPattern)) return false;
+  if (!isSafeDestination(hostPattern)) return false;
   return hostPattern.toLowerCase() === destination.toLowerCase();
 }
 
-function querySshConfig(
-  config: NormalizedSpec,
-  spawnProcess: ManagedSshSpawn,
-  onTracked: (tracked: TrackedProcess) => void
-): Promise<ParsedSshConfig> {
-  return new Promise<ParsedSshConfig>((resolve, reject) => {
-    let child: ManagedSshChildProcess;
-    try {
-      child = spawnProcess('ssh', preflightArgs(config), spawnOptions());
-    } catch {
-      reject(new ManagedSshError('spawn_failed'));
-      return;
-    }
-    const tracked = trackProcess(child);
-    onTracked(tracked);
+function verifySshConfig(config: NormalizedSpec, tracked: TrackedProcess): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const { child } = tracked;
     endStdinStrict(child);
 
     let settled = false;
@@ -737,7 +669,6 @@ function querySshConfig(
     let pending = '';
     let stderrPending = '';
     let destinationDiagnostic = false;
-    const parsed: ParsedSshConfig = new Map();
     const cleanup = (): void => {
       if (timer !== null) clearTimeout(timer);
       unsubscribeEnd?.();
@@ -753,7 +684,7 @@ function querySshConfig(
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(parsed);
+      resolve();
     };
     const consumeLine = (raw: string): boolean => {
       let line = raw;
@@ -762,7 +693,6 @@ function querySshConfig(
         fail(new ManagedSshError('unsafe_ssh_config'));
         return false;
       }
-      parseSshConfigLine(line, parsed);
       return true;
     };
     const consumeStderrLine = (raw: string): boolean => {
@@ -890,31 +820,9 @@ function querySshConfig(
   });
 }
 
-async function verifySshConfig(
-  config: NormalizedSpec,
-  spawnProcess: ManagedSshSpawn,
-  onTracked: (tracked: TrackedProcess) => void
-): Promise<void> {
-  await querySshConfig(config, spawnProcess, onTracked);
-  if (config.signal?.aborted) throw new ManagedSshError('cancelled');
-}
-
-async function startLauncher(
-  config: NormalizedSpec,
-  spawnProcess: ManagedSshSpawn,
-  onTracked: (tracked: TrackedProcess) => void
-): Promise<LaunchResult> {
+function startLauncher(config: NormalizedSpec, tracked: TrackedProcess): Promise<LaunchResult> {
   return new Promise<LaunchResult>((resolve, reject) => {
-    let child: ManagedSshChildProcess;
-    try {
-      child = spawnProcess('ssh', launcherArgs(config), spawnOptions());
-    } catch {
-      reject(new ManagedSshError('spawn_failed'));
-      return;
-    }
-    const tracked = trackProcess(child);
-    onTracked(tracked);
-
+    const { child } = tracked;
     if (config.stdin.byteLength > 0) {
       const stdin = child.stdin;
       if (!stdin) {
@@ -1006,116 +914,39 @@ async function startLauncher(
   });
 }
 
-async function startTunnel(
+async function waitForTunnel(
   config: NormalizedSpec,
-  spawnProcess: ManagedSshSpawn,
-  port: number,
+  launch: LaunchResult,
   launcher: TrackedProcess,
-  onTracked: (tracked: TrackedProcess) => void
+  tunnel: TrackedProcess
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    let child: ManagedSshChildProcess;
-    try {
-      child = spawnProcess('ssh', tunnelArgs(config, port), spawnOptions());
-    } catch {
-      reject(new ManagedSshError('spawn_failed'));
-      return;
-    }
-    const tracked = trackProcess(child);
-    onTracked(tracked);
-    endStdinStrict(child);
-
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let unsubscribeEnd: (() => void) | null = null;
-    let unsubscribeLauncher: (() => void) | null = null;
-    const cleanup = (): void => {
-      if (timer !== null) clearTimeout(timer);
-      unsubscribeEnd?.();
-      unsubscribeLauncher?.();
-      config.signal?.removeEventListener('abort', onAbort);
-    };
-    const fail = (error: ManagedSshError): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(error);
-    };
-    const succeed = (): void => {
-      if (settled) return;
-      if (tracked.ended) {
-        fail(new ManagedSshError(tracked.end?.kind === 'error' ? 'spawn_failed' : 'tunnel_failed'));
-        return;
-      }
-      if (launcher.ended) {
-        fail(launchFailureForEnd(launcher.end));
-        return;
-      }
-      settled = true;
-      cleanup();
-      resolve();
-    };
-    const onAbort = (): void => fail(new ManagedSshError('cancelled'));
-
-    if (config.signal?.aborted) {
-      fail(new ManagedSshError('cancelled'));
-      return;
-    }
-    config.signal?.addEventListener('abort', onAbort, { once: true });
-
-    // Tunnel stdout is unused; drain and discard it.
-    child.stdout?.on('data', () => {
-      /* discard */
-    });
-
-    const decoder = new StringDecoder('utf8');
-    const expectedConnections = `debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}`;
-    const expectedListening = `debug1: Local forwarding listening on 127.0.0.1 port ${port}.`;
-    let readinessState = 0;
-    let pending = '';
-    child.stderr?.on('data', (chunk: unknown) => {
-      if (settled) return;
-      pending += decoder.write(chunkToBuffer(chunk));
-      let newlineIndex = pending.indexOf('\n');
-      while (newlineIndex !== -1) {
-        let line = pending.slice(0, newlineIndex);
-        pending = pending.slice(newlineIndex + 1);
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        const outcome = classifyTunnelLine(line, readinessState, expectedConnections, expectedListening);
-        if (outcome === 'fail') {
-          fail(new ManagedSshError('tunnel_failed'));
-          return;
-        }
-        if (outcome !== 'ignore') {
-          readinessState = outcome;
-          if (readinessState === 4) {
-            succeed();
-            return;
-          }
-        }
-        newlineIndex = pending.indexOf('\n');
-      }
-      if (pending.length > MAX_STDERR_LINE_CHARS) {
-        fail(new ManagedSshError('tunnel_failed'));
-      }
-    });
-
-    unsubscribeEnd = tracked.subscribe(end => {
-      fail(new ManagedSshError(end.kind === 'error' ? 'spawn_failed' : 'tunnel_failed'));
-    });
-    unsubscribeLauncher = launcher.subscribe(end => {
-      fail(launchFailureForEnd(end));
-    });
-    if (tracked.ended) {
-      fail(new ManagedSshError(tracked.end?.kind === 'error' ? 'spawn_failed' : 'tunnel_failed'));
-      return;
-    }
-    if (launcher.ended) {
-      fail(launchFailureForEnd(launcher.end));
-      return;
-    }
-    timer = setTimeout(() => fail(new ManagedSshError('tunnel_timeout')), config.tunnelTimeoutMs);
-  });
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new ManagedSshError('cancelled'));
+  const tunnelExit = (end: ProcessEnd) =>
+    controller.abort(new ManagedSshError(end.kind === 'error' ? 'spawn_failed' : 'tunnel_failed'));
+  const stopTunnel = tunnel.subscribe(tunnelExit);
+  const stopLauncher = launcher.subscribe(end => controller.abort(launchFailureForEnd(end)));
+  const timer = setTimeout(() => controller.abort(new ManagedSshError('tunnel_timeout')), config.tunnelTimeoutMs);
+  config.signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    // OpenSSH owns the forwarding socket. Diagnostics can vary and are never a readiness signal.
+    endStdinStrict(tunnel.child);
+    tunnel.child.stdout?.resume();
+    tunnel.child.stderr?.resume();
+    if (config.signal?.aborted) cancel();
+    if (launcher.end) controller.abort(launchFailureForEnd(launcher.end));
+    if (tunnel.end) tunnelExit(tunnel.end);
+    controller.signal.throwIfAborted();
+    await verifyTunnel(launch.port, launch.endpoint.token, controller.signal);
+    controller.signal.throwIfAborted();
+  } catch {
+    throw controller.signal.reason ?? new ManagedSshError('tunnel_failed');
+  } finally {
+    clearTimeout(timer);
+    stopTunnel();
+    stopLauncher();
+    config.signal?.removeEventListener('abort', cancel);
+  }
 }
 
 interface ConnectionInit {
@@ -1131,8 +962,8 @@ interface ConnectionInit {
 class ManagedSshConnectionImpl implements ManagedSshConnection {
   readonly #launcher: TrackedProcess;
   readonly #tunnel: TrackedProcess;
-  readonly #url: string;
-  readonly #token: string;
+  readonly #endpoint: RemoteProjectEndpoint;
+  readonly #lifetime = new AbortController();
   readonly #origin: string;
   readonly #port: number;
   readonly #projectRoot: string;
@@ -1151,8 +982,7 @@ class ManagedSshConnectionImpl implements ManagedSshConnection {
   constructor(init: ConnectionInit) {
     this.#launcher = init.launcher;
     this.#tunnel = init.tunnel;
-    this.#url = init.endpoint.url;
-    this.#token = init.endpoint.token;
+    this.#endpoint = init.endpoint;
     this.#origin = `http://127.0.0.1:${init.port}`;
     this.#port = init.port;
     this.#projectRoot = init.projectRoot;
@@ -1198,10 +1028,6 @@ class ManagedSshConnectionImpl implements ManagedSshConnection {
     return this.#projectRoot;
   }
 
-  get endpoint(): RemoteProjectEndpoint {
-    return { url: this.#url, token: this.#token };
-  }
-
   get closed(): boolean {
     return this.#closed;
   }
@@ -1230,13 +1056,13 @@ class ManagedSshConnectionImpl implements ManagedSshConnection {
 
   createClient(options?: ManagedSshClientOptions): RemoteProjectClient {
     if (this.#closed) throw new ManagedSshError('closed');
-    const clientOptions: RemoteProjectClientOptions = {
-      endpoint: this.endpoint,
-      expectedProjectRoot: this.#projectRoot
-    };
-    if (options?.requestTimeoutMs !== undefined) clientOptions.requestTimeoutMs = options.requestTimeoutMs;
-    if (options?.maxResponseBytes !== undefined) clientOptions.maxResponseBytes = options.maxResponseBytes;
-    return new RemoteProjectClient(clientOptions);
+    return new RemoteProjectClient({
+      endpoint: this.#endpoint,
+      expectedProjectRoot: this.#projectRoot,
+      transportSignal: this.#lifetime.signal,
+      requestTimeoutMs: options?.requestTimeoutMs,
+      maxResponseBytes: options?.maxResponseBytes
+    });
   }
 
   close(): Promise<void> {
@@ -1261,6 +1087,8 @@ class ManagedSshConnectionImpl implements ManagedSshConnection {
   #shutdown(exit: ManagedSshExit): Promise<void> {
     if (this.#shutdownPromise) return this.#shutdownPromise;
     this.#closed = true;
+    // Revoke all clients before waiting for the other SSH child to exit.
+    this.#lifetime.abort();
     if (!this.#exit) this.#exit = exit;
     this.#removeListeners();
     this.#shutdownPromise = (async () => {
@@ -1316,46 +1144,33 @@ export async function startManagedSsh(
     throw new ManagedSshError('cancelled');
   }
 
-  const preflights: TrackedProcess[] = [];
-  let launcher: TrackedProcess | null = null;
-  let tunnel: TrackedProcess | null = null;
+  const children: TrackedProcess[] = [];
+  const spawnSsh = (args: string[]): TrackedProcess => {
+    if (config.signal?.aborted) throw new ManagedSshError('cancelled');
+    const tracked = trackProcess(spawnProcess('ssh', args, spawnOptions()));
+    children.push(tracked);
+    return tracked;
+  };
   try {
-    await verifySshConfig(config, spawnProcess, tracked => {
-      preflights.push(tracked);
-    });
+    await verifySshConfig(config, spawnSsh(preflightArgs(config)));
+    const launcher = spawnSsh(launcherArgs(config));
+    const launch = await startLauncher(config, launcher);
+    if (launcher.ended) throw launchFailureForEnd(launcher.end);
+    const tunnel = spawnSsh(tunnelArgs(config, launch.port));
+    await waitForTunnel(config, launch, launcher, tunnel);
     if (config.signal?.aborted) throw new ManagedSshError('cancelled');
-    const launchResult = await startLauncher(config, spawnProcess, tracked => {
-      launcher = tracked;
-    });
-    if (config.signal?.aborted) throw new ManagedSshError('cancelled');
-    if (!launcher || (launcher as TrackedProcess).ended) {
-      throw launcher
-        ? launchFailureForEnd((launcher as TrackedProcess).end)
-        : new ManagedSshError('launch_failed');
-    }
-    const activeLauncher = launcher as TrackedProcess;
-    await startTunnel(config, spawnProcess, launchResult.port, activeLauncher, tracked => {
-      tunnel = tracked;
-    });
-    if (config.signal?.aborted) throw new ManagedSshError('cancelled');
-    if (!tunnel || (tunnel as TrackedProcess).ended) {
-      throw new ManagedSshError('tunnel_failed');
-    }
+    if (launcher.ended) throw launchFailureForEnd(launcher.end);
+    if (tunnel.ended) throw new ManagedSshError('tunnel_failed');
     return new ManagedSshConnectionImpl({
-      launcher: activeLauncher,
-      tunnel: tunnel as TrackedProcess,
-      endpoint: launchResult.endpoint,
-      port: launchResult.port,
+      launcher,
+      tunnel,
+      ...launch,
       projectRoot: config.expectedProjectRoot,
       terminateTimeoutMs: config.terminateTimeoutMs,
       signal: config.signal
     });
   } catch (error) {
-    await Promise.all([
-      ...preflights.map(process => terminateProcess(process, config.terminateTimeoutMs)),
-      terminateProcess(tunnel, config.terminateTimeoutMs),
-      terminateProcess(launcher, config.terminateTimeoutMs)
-    ]);
+    await Promise.all(children.map(child => terminateProcess(child, config.terminateTimeoutMs)));
     if (error instanceof ManagedSshError) throw error;
     throw new ManagedSshError('spawn_failed');
   }

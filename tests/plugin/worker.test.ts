@@ -1,3 +1,4 @@
+import { answerChallenge } from './tunnel-fixture.js';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -140,11 +141,15 @@ function decodeChunk(result: { base64: string }): Buffer {
   return Buffer.from(result.base64, 'base64');
 }
 
-async function startWorkerRemoteServer(remoteRoot: string): Promise<{
+async function startWorkerRemoteServer(
+  remoteRoot: string,
+  token: string
+): Promise<{
   port: number;
   close: () => Promise<void>;
 }> {
   const server = http.createServer((req, res) => {
+    if (answerChallenge(req, res, token)) return;
     if (req.url === '/api/health') {
       const body = Buffer.from(
         JSON.stringify({ ok: true, name: 'texpane', version: TEXPANE_VERSION, protocol: 2, auth: false })
@@ -483,6 +488,7 @@ describe('plugin worker', () => {
     const token = 'worker-managed-token-1234567890';
     const remoteRoot = '/srv/remote';
     const server = http.createServer((req, res) => {
+      if (answerChallenge(req, res, token)) return;
       if (req.url === '/api/health') {
         const body = Buffer.from(
           JSON.stringify({ ok: true, name: 'texpane', version: TEXPANE_VERSION, protocol: 2, auth: false })
@@ -579,12 +585,11 @@ case " $* " in
     printf 'debug1: /fake/config line 1: Applying options for %s\n' "$dest" >&2
     exit 0 ;;
   *" -N "*)
-    printf 'debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}\\ndebug1: Local forwarding listening on 127.0.0.1 port ${port}.\\ndebug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\\ndebug1: Entering interactive session.\\n' >&2
     echo $$ > "${pidDir}/tunnel.pid"
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"${TEXPANE_VERSION}"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -731,6 +736,7 @@ esac
         res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': String(data.length) });
         res.end(data);
       };
+      if (answerChallenge(req, res, token)) return;
       if (req.url === '/api/health') {
         json(200, { ok: true, name: 'texpane', version: TEXPANE_VERSION, protocol: 2, auth: false });
         return;
@@ -804,12 +810,11 @@ case " $* " in
     printf 'debug1: /fake/config line 1: Applying options for %s\\n' "$dest" >&2
     exit 0 ;;
   *" -N "*)
-    printf 'debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}\\ndebug1: Local forwarding listening on 127.0.0.1 port ${port}.\\ndebug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\\ndebug1: Entering interactive session.\\n' >&2
     echo $$ > "${pidDir}/tunnel.pid"
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${port}/","token":"${token}","port":${port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"${TEXPANE_VERSION}"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;
@@ -900,7 +905,7 @@ esac
   it('reuses managed choices and reports continuity through the worker panel handlers', async () => {
     const token = 'worker-managed-token-2234567890';
     const remoteRoot = '/srv/remote';
-    const server = await startWorkerRemoteServer(remoteRoot);
+    const server = await startWorkerRemoteServer(remoteRoot, token);
     const bin = path.join(tmp, 'bin-unlisted');
     const pidDir = path.join(tmp, 'pids-unlisted');
     await fs.mkdir(bin, { recursive: true });
@@ -936,12 +941,11 @@ case " $* " in
     printf 'debug1: /fake/config line 1: Applying options for %s\n' "$dest" >&2
     exit 0 ;;
   *" -N "*)
-    printf 'debug1: Local connections to 127.0.0.1:${server.port} forwarded to remote address 127.0.0.1:${server.port}\\ndebug1: Local forwarding listening on 127.0.0.1 port ${server.port}.\\ndebug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\\ndebug1: Entering interactive session.\\n' >&2
     echo $$ > "${pidDir}/tunnel.pid"
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${server.port}/","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${server.port}/","token":"${token}","port":${server.port},"host":"127.0.0.1","projectRoot":"/srv/remote","stateDir":"/tmp/texpane-managed-state","version":"${TEXPANE_VERSION}"}\\n'
     echo $$ > "${pidDir}/launcher.pid"
     cat >/dev/null
     ;;

@@ -418,8 +418,8 @@ describe('managed connection lifecycle', () => {
       await stateRequest;
       const disconnected = await rig.manager.disconnect(PANEL_ID, { targetToken: confirmation.targetToken });
       expect(disconnected.phase).toBe('disconnected');
-      release();
       expect((await connecting).phase).toBe('disconnected');
+      release();
       expect(rig.manager.lookup(WORKSPACE_ID)).toBeNull();
       expect(rig.spawner.calls.filter(call => !call.args.includes('-G')).every(call => call.child.hasExited)).toBe(
         true
@@ -431,8 +431,8 @@ describe('managed connection lifecycle', () => {
       const second = rig.approve(again);
       await nextRequest;
       await rig.manager.closeAll();
-      releaseAgain();
       expect(await second).toMatchObject({ target: 'none', phase: 'idle' });
+      releaseAgain();
       expect(rig.manager.lookup(WORKSPACE_ID)).toBeNull();
       expect(rig.spawner.calls.filter(call => !call.args.includes('-G')).every(call => call.child.hasExited)).toBe(
         true
@@ -450,7 +450,6 @@ describe('managed connection lifecycle', () => {
       const connecting = rig.connect();
       await stateRequest;
       rig.spawner.calls.find(call => call.args.includes('-N'))!.child.exit(1);
-      release();
       expect(await connecting).toMatchObject({ phase: 'retry', code: 'managed_tunnel_failed' });
       expect(rig.manager.activeCount()).toBe(0);
       expect(rig.activeCounts).toEqual([]);

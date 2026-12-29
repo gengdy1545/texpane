@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TEXPANE_VERSION } from '@texpane/core';
+import { verifyTunnel } from '../../plugin/src/tunnel-probe.js';
 import {
   ManagedRemoteError,
   buildRemoteCommand,
@@ -875,6 +876,10 @@ describe('managed remote launcher runtime', () => {
     }
     expect(serverLines.some(line => line.includes(payloadFile) && line.includes(startup.stateDir))).toBe(true);
 
+    await verifyTunnel(startup.port, startup.token, AbortSignal.timeout(5000));
+    await expect(verifyTunnel(startup.port, 'wrong-session', AbortSignal.timeout(5000))).rejects.toThrow(
+      'Unverified tunnel endpoint'
+    );
     const health = await fetch(`${startup.url}api/health`, { signal: AbortSignal.timeout(5000) });
     expect(health.ok).toBe(true);
     const healthBody = (await health.json()) as Record<string, unknown>;
