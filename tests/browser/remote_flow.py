@@ -6,9 +6,9 @@ only the documented Orca custom-editor frame API and host worker dispatch (the s
 host as orca_flow.py). The remote backend is a REAL loopback `texpane-server` process with a
 real temporary LaTeX project, and the real shipped `plugin/dist/worker.mjs` discovers and
 connects through managed SSH using hermetic temporary `orca` CLI and `ssh` test doubles. The
-`ssh` double only answers the config preflight and tunnel readiness lines and reports the
-already-running loopback server as the launch target, so no real SSH or network call leaves
-the machine. The simulated workspace rows are marked `ssh:simulated-remote`; the unlisted
+`ssh` double answers the config preflight, reports the loopback server as the launch target
+and stays silent while the worker verifies the real service. No traffic leaves the machine.
+The simulated workspace rows are marked `ssh:simulated-remote`; the unlisted
 workspace is resolved through the managed runtime choice and paired worktree query.
 
 Covered:
@@ -257,7 +257,6 @@ case " $* " in
     exit 0
     ;;
   *" -N "*)
-    printf 'debug1: Local connections to 127.0.0.1:{server_info["port"]} forwarded to remote address 127.0.0.1:{server_info["port"]}\\ndebug1: Local forwarding listening on 127.0.0.1 port {server_info["port"]}.\\ndebug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\\ndebug1: Entering interactive session.\\n' >&2
     exec sleep 300
     ;;
   *)

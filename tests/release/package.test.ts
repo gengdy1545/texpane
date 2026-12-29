@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,6 +13,17 @@ const current = '## 1.2.3\n\n- New preview';
 const changelog = '# Changes\n\n' + current + '\n\n## 1.2.2\n\n- Previous release\n';
 
 describe('release notes and version gate', () => {
+  it('keeps the lockfile aligned with the root and all release workspaces', async () => {
+    const manifest = JSON.parse(await readFile(path.join(orca.root, 'package.json'), 'utf8'));
+    const lock = JSON.parse(await readFile(path.join(orca.root, 'package-lock.json'), 'utf8'));
+    expect(lock.version).toBe(manifest.version);
+    expect(lock.packages[''].version).toBe(manifest.version);
+    for (const entry of await readdir(path.join(orca.root, 'packages'), { withFileTypes: true })) {
+      if (entry.isDirectory())
+        expect(lock.packages['packages/' + entry.name]?.version, entry.name).toBe(manifest.version);
+    }
+  });
+
   it('extracts only the requested notes and accepts candidates before sign-off', () => {
     expect(releaseChanges(changelog.replaceAll('\n', '\r\n'), version, 'v1.2.3')).toBe('- New preview');
     const draft = changelog.replace(version, version + ' (Unreleased)');

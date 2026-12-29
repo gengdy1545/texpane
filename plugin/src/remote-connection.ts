@@ -1345,35 +1345,21 @@ export class RemoteConnectionManager {
       try {
         opened = await openManagedSsh(approved, controller.signal, deps);
       } catch (err) {
-        detachRequestSignal();
         if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
         if (!stillCurrent()) return this.currentStatus(panelId, target);
         if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
         const code = managedCodeForSshError(err);
         return failAttempt(code, code === 'cancelled' ? 'candidate' : 'none');
       }
-      detachRequestSignal();
       connection = opened;
-      if (this.disposed) {
-        await teardownConnection();
-        return status('none', 'idle', { code: 'cancelled' });
-      }
-      if (!stillCurrent()) {
-        await teardownConnection();
-        return this.currentStatus(panelId, target);
-      }
+      if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
+      if (!stillCurrent()) return this.currentStatus(panelId, target);
       if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
       if (!candidateCurrent()) return failAttempt('managed_target_changed', 'none');
 
       verified = await this.verifyTargetDetailed(target);
-      if (this.disposed) {
-        await teardownConnection();
-        return status('none', 'idle', { code: 'cancelled' });
-      }
-      if (!stillCurrent()) {
-        await teardownConnection();
-        return this.currentStatus(panelId, target);
-      }
+      if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
+      if (!stillCurrent()) return this.currentStatus(panelId, target);
       if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
       if (!candidateCurrent()) return failAttempt('managed_target_changed', 'none');
       if (verified !== 'ok') {
@@ -1398,16 +1384,10 @@ export class RemoteConnectionManager {
         if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
         if (!stillCurrent()) return this.currentStatus(panelId, target);
         if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
-        return failAttempt(clientErrorCode(err));
+        return failAttempt(opened.closed ? 'managed_tunnel_failed' : clientErrorCode(err));
       }
-      if (this.disposed) {
-        await teardownConnection();
-        return status('none', 'idle', { code: 'cancelled' });
-      }
-      if (!stillCurrent()) {
-        await teardownConnection();
-        return this.currentStatus(panelId, target);
-      }
+      if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
+      if (!stillCurrent()) return this.currentStatus(panelId, target);
       if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
       if (!candidateCurrent()) return failAttempt('managed_target_changed', 'none');
       if (
@@ -1419,14 +1399,8 @@ export class RemoteConnectionManager {
       }
 
       verified = await this.verifyTargetDetailed(target);
-      if (this.disposed) {
-        await teardownConnection();
-        return status('none', 'idle', { code: 'cancelled' });
-      }
-      if (!stillCurrent()) {
-        await teardownConnection();
-        return this.currentStatus(panelId, target);
-      }
+      if (this.disposed) return status('none', 'idle', { code: 'cancelled' });
+      if (!stillCurrent()) return this.currentStatus(panelId, target);
       if (signal?.aborted || controller.signal.aborted) return failAttempt('cancelled', 'candidate');
       if (!candidateCurrent()) return failAttempt('managed_target_changed', 'none');
       if (verified !== 'ok') {
@@ -1454,6 +1428,8 @@ export class RemoteConnectionManager {
       return failAttempt('managed_start_failed');
     } finally {
       detachRequestSignal();
+      // Only a published session owns the transport beyond this attempt.
+      if (connection) await teardownConnection();
     }
   }
 

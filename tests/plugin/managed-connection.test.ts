@@ -19,7 +19,6 @@ import {
   TOKEN,
   WORKSPACE_ID,
   answerPreflight,
-  bindLine,
   createCli,
   createManagedRig,
   createSpawner,
@@ -758,9 +757,7 @@ describe('managed SSH connections', () => {
             );
             call.child.stderr.end(testCase.stderr(destination));
             call.child.exit(0);
-          } else if (call.args.includes('-N')) {
-            call.child.stderr.write(bindLine(server.port));
-          } else {
+          } else if (!call.args.includes('-N')) {
             call.child.stdout.write(launchLine(PROJECT_ROOT, server.port));
           }
         });
@@ -908,9 +905,7 @@ describe('managed SSH connections', () => {
     const spawner = createSpawner(call => {
       if (call.args.includes('-G')) {
         answerPreflight(call);
-      } else if (call.args.includes('-N')) {
-        call.child.stderr.write(bindLine(server.port));
-      } else {
+      } else if (!call.args.includes('-N')) {
         fixture.state.activeWorkspaceId = 'ws-other';
         call.child.stdout.write(launchLine(PROJECT_ROOT, server.port));
       }
@@ -1125,8 +1120,7 @@ describe('managed SSH connections', () => {
 
     const mismatchSpawner = createSpawner(call => {
       if (call.args.includes('-G')) answerPreflight(call);
-      else if (call.args.includes('-N')) call.child.stderr.write(bindLine(server.port));
-      else call.child.stdout.write(launchLine('/srv/other', server.port));
+      else if (!call.args.includes('-N')) call.child.stdout.write(launchLine('/srv/other', server.port));
     });
     const mismatchManager = makeManager(fixture, cli.cli, mismatchSpawner.spawn);
     try {

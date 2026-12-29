@@ -1,5 +1,16 @@
 # Change log
 
+## 0.2.3
+
+### Orca
+
+- Fix false SSH connection failures when OpenSSH changes its diagnostic output. TeXPane now verifies the temporary service through the tunnel before sending credentials.
+- Stop workspace requests and event streams as soon as either SSH process exits.
+
+### VS Code
+
+- The VSIX shares the release version. VS Code features and settings are unchanged.
+
 ## 0.2.2
 
 ### Orca

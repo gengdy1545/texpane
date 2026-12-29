@@ -1,3 +1,4 @@
+import { answerChallenge } from './tunnel-fixture.js';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { dirname, join } from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TEXPANE_VERSION } from '@texpane/core';
 import { buildRemoteCommand, encodeLaunchInput, sha256Hex } from '../../scripts/managed-remote/remote-command.mjs';
 import {
@@ -16,7 +17,6 @@ import {
   startManagedSsh,
   type ApprovedSshDestination,
   type ManagedSshChildProcess,
-  type ManagedSshConnection,
   type ManagedSshExit,
   type ManagedSshLaunchSpec,
   type ManagedSshRemoteLaunch,
@@ -29,7 +29,11 @@ import { waitFor } from '../helpers/fs.js';
 const DESTINATION = 'paper-builder';
 const PROJECT_ROOT = '/srv/private/paper-project';
 const TOKEN = 'secret-launch-token-9f8e7d6c5b4a';
-const PORT = 43127;
+let service: Awaited<ReturnType<typeof listenJson>>;
+beforeAll(async () => {
+  service = await listenJson((_url, _auth, res) => res.writeHead(404).end(), true);
+});
+afterAll(async () => service.close());
 const LAUNCH_COMMAND = "sh -c 'texpane-remote-launcher' texpane-remote '/srv/private/paper-project'";
 const LAUNCH_STDIN_TEXT = '0000000000000015\npayload-only-stdin-marker\n';
 const LAUNCH_STDIN = new TextEncoder().encode(LAUNCH_STDIN_TEXT);
@@ -103,7 +107,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function launchData(overrides: Record<string, unknown> = {}, port = PORT): Record<string, unknown> {
+function launchData(overrides: Record<string, unknown> = {}, port = service.port): Record<string, unknown> {
   return {
     url: `http://127.0.0.1:${port}/`,
     token: TOKEN,
@@ -111,12 +115,12 @@ function launchData(overrides: Record<string, unknown> = {}, port = PORT): Recor
     host: '127.0.0.1',
     projectRoot: PROJECT_ROOT,
     stateDir: '/tmp/texpane-private-state',
-    version: '0.2.0',
+    version: TEXPANE_VERSION,
     ...overrides
   };
 }
 
-function launchLine(overrides: Record<string, unknown> = {}, port = PORT): string {
+function launchLine(overrides: Record<string, unknown> = {}, port = service.port): string {
   return `${JSON.stringify(launchData(overrides, port))}\n`;
 }
 
@@ -140,37 +144,6 @@ function preflightOutput(extra: string[] = [], hostname = '10.0.0.1'): string {
       'gatewayports no',
       ...extra
     ].join('\n') + '\n'
-  );
-}
-
-function tunnelSuccessSequence(port = PORT): string {
-  return (
-    [
-      `debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}`,
-      `debug1: Local forwarding listening on 127.0.0.1 port ${port}.`,
-      'debug1: channel 0: new port-listener [port listener] (inactive timeout: 0)',
-      'debug1: Requesting no-more-sessions@openssh.com',
-      'debug1: Entering interactive session.'
-    ].join('\r\n') + '\r\n'
-  );
-}
-
-function tunnelFalseSuccessPrefix(port = PORT): string {
-  return (
-    [
-      `debug1: Local connections to 127.0.0.1:${port} forwarded to remote address 127.0.0.1:${port}`,
-      `debug1: Local forwarding listening on 127.0.0.1 port ${port}.`
-    ].join('\r\n') + '\r\n'
-  );
-}
-
-function tunnelBindFailure(port = PORT): string {
-  return (
-    [
-      `bind [127.0.0.1]:${port}: Address already in use`,
-      `channel_setup_fwd_listener_tcpip: cannot listen to port: ${port}`,
-      'Could not request local forwarding.'
-    ].join('\r\n') + '\r\n'
   );
 }
 
@@ -222,14 +195,12 @@ function createSpawner(handler: (call: SpawnCall, index: number) => void): {
   return { spawn, calls };
 }
 
-function standardSpawner(port = PORT): { spawn: ManagedSshSpawn; calls: SpawnCall[] } {
+function standardSpawner(port = service.port): { spawn: ManagedSshSpawn; calls: SpawnCall[] } {
   return createSpawner(call => {
     if (isPreflightCall(call)) {
       respondPreflight(call);
     } else if (isLauncherCall(call)) {
       call.child.stdout.write(launchLine({}, port));
-    } else {
-      call.child.stderr.write(tunnelSuccessSequence(port));
     }
   });
 }
@@ -312,8 +283,6 @@ function realSshPreflightSpawner(configPath: string): {
       call.child.exit(result.status ?? 1, result.signal ?? null);
     } else if (isLauncherCall(call)) {
       call.child.stdout.write(launchLine());
-    } else {
-      call.child.stderr.write(tunnelSuccessSequence(PORT));
     }
   });
 }
@@ -362,7 +331,10 @@ async function expectManagedError(promise: Promise<unknown>, code: string): Prom
   return error;
 }
 
-function listenJson(handler: (url: string, auth: string | undefined, res: http.ServerResponse) => void): Promise<{
+function listenJson(
+  handler: (url: string, auth: string | undefined, res: http.ServerResponse) => void,
+  prove = false
+): Promise<{
   port: number;
   requests: Array<{ url: string; auth: string | undefined }>;
   close(): Promise<void>;
@@ -370,6 +342,7 @@ function listenJson(handler: (url: string, auth: string | undefined, res: http.S
   return new Promise((resolve, reject) => {
     const requests: Array<{ url: string; auth: string | undefined }> = [];
     const server = http.createServer((req, res) => {
+      if (prove && answerChallenge(req, res, TOKEN)) return;
       const entry = { url: req.url ?? '', auth: req.headers.authorization };
       requests.push(entry);
       handler(entry.url, entry.auth, res);
@@ -661,13 +634,13 @@ describe('managed SSH launch lifecycle and security', () => {
       'ClearAllForwardings=no',
       'RemoteCommand=none',
       'ExitOnForwardFailure=yes',
-      'LogLevel=DEBUG1',
+      'LogLevel=ERROR',
       'ConnectTimeout=10'
     ]) {
       expect(tunnelOptions).toContain(expected);
     }
-    expect(tunnel.args).toContain('-v');
-    expect(argPairs(tunnel.args, '-L')).toEqual([`127.0.0.1:${PORT}:127.0.0.1:${PORT}`]);
+    expect(tunnel.args).not.toContain('-v');
+    expect(argPairs(tunnel.args, '-L')).toEqual([`127.0.0.1:${service.port}:127.0.0.1:${service.port}`]);
     const tunnelSeparator = tunnel.args.indexOf('--');
     expect(tunnelSeparator).toBeGreaterThan(0);
     expect(tunnel.args[tunnelSeparator + 1]).toBe(DESTINATION);
@@ -685,20 +658,18 @@ describe('managed SSH launch lifecycle and security', () => {
     expect(collectAllText(launcher)).not.toContain(TOKEN);
     expect(collectAllText(tunnel)).not.toContain(TOKEN);
 
-    expect(connection.origin).toBe(`http://127.0.0.1:${PORT}`);
-    expect(connection.port).toBe(PORT);
+    expect(connection.origin).toBe(`http://127.0.0.1:${service.port}`);
+    expect(connection.port).toBe(service.port);
     expect(connection.projectRoot).toBe(PROJECT_ROOT);
     expect(connection.closed).toBe(false);
-    expect(connection.endpoint).toEqual({ url: `http://127.0.0.1:${PORT}/`, token: TOKEN });
-    const copy = connection.endpoint;
-    copy.token = 'mutated';
-    expect(connection.endpoint.token).toBe(TOKEN);
+    expect(connection).not.toHaveProperty('endpoint');
     expect(JSON.stringify(connection)).not.toContain(TOKEN);
     expect(String(connection)).not.toContain(TOKEN);
 
     const client = connection.createClient({ requestTimeoutMs: 4000 });
     expect(client).toBeInstanceOf(RemoteProjectClient);
-    expect(client.origin).toBe(`http://127.0.0.1:${PORT}`);
+    expect(JSON.stringify(client)).not.toContain(TOKEN);
+    expect(client.origin).toBe(`http://127.0.0.1:${service.port}`);
     expect(client.projectRoot).toBe(PROJECT_ROOT);
 
     const exits: ManagedSshExit[] = [];
@@ -736,7 +707,6 @@ describe('managed SSH launch lifecycle and security', () => {
     // Late process events after disposal must be inert and must not throw.
     launcher.child.stdout.write(launchLine());
     launcher.child.stderr.write('late stderr with no control\n');
-    tunnel.child.stderr.write(tunnelSuccessSequence());
     launcher.child.exit(1, null);
     tunnel.child.exit(1, null);
     launcher.child.spawnError();
@@ -761,16 +731,13 @@ describe('managed SSH launch lifecycle and security', () => {
           call.child.stdout.write(Buffer.from(json.slice(splitAt), 'utf8'));
           call.child.stdout.write('discarded trailing output\n');
         });
-      } else {
-        call.child.stderr.write('debug1: Server accepts key: ignored baseline\r\n');
-        setImmediate(() => call.child.stderr.write(tunnelSuccessSequence()));
       }
     });
     const connection = await startManagedSsh(makeSpec({ launch: { command: LAUNCH_COMMAND, stdin } }), {
       spawn
     });
     expect(findCall(calls, 'launcher').child.stdinText).toBe(stdin);
-    expect(connection.port).toBe(PORT);
+    expect(connection.port).toBe(service.port);
     await connection.dispose();
     await connection.exited;
   });
@@ -814,7 +781,7 @@ describe('managed SSH launch lifecycle and security', () => {
       expect(arg).not.toContain(TOKEN);
     }
     expect(JSON.stringify(launcher.options.env)).not.toContain(TOKEN);
-    expect(argPairs(tunnel.args, '-L')).toEqual([`127.0.0.1:${PORT}:127.0.0.1:${PORT}`]);
+    expect(argPairs(tunnel.args, '-L')).toEqual([`127.0.0.1:${service.port}:127.0.0.1:${service.port}`]);
     for (const arg of tunnel.args) {
       expect(arg).not.toContain(TOKEN);
       expect(arg).not.toContain(PROJECT_ROOT);
@@ -855,7 +822,7 @@ describe('managed SSH launch lifecycle and security', () => {
         return;
       }
       jsonResponse(res, 401, { error: { code: 'unauthorized', message: 'denied' } });
-    });
+    }, true);
     try {
       const port = fixture.port;
       const { spawn } = standardSpawner(port);
@@ -874,6 +841,25 @@ describe('managed SSH launch lifecycle and security', () => {
       await connection.close();
     } finally {
       await fixture.close();
+    }
+  });
+
+  it.each(['launcher', 'tunnel'] as const)('revokes existing clients immediately on %s exit', async child => {
+    const listener = await listenJson(() => {}, true);
+    try {
+      const { spawn, calls } = standardSpawner(listener.port);
+      const connection = await startManagedSsh(makeSpec(), { spawn });
+      const client = connection.createClient();
+      const pending = client.getState();
+      await waitFor(() => listener.requests.length === 1);
+      findCall(calls, child).child.exit(1);
+      await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+      await expect(client.getState()).rejects.toMatchObject({ code: 'aborted' });
+      await expect(client.connect()).rejects.toMatchObject({ code: 'aborted' });
+      expect(listener.requests).toHaveLength(1);
+      await connection.exited;
+    } finally {
+      await listener.close();
     }
   });
 
@@ -1003,33 +989,37 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
       },
       {
         name: 'hostname url',
-        raw: launchLine({ url: `http://localhost:${PORT}/` }),
+        raw: launchLine({ url: `http://localhost:${service.port}/` }),
         code: 'invalid_launch_output'
       },
-      { name: 'https url', raw: launchLine({ url: `https://127.0.0.1:${PORT}/` }), code: 'invalid_launch_output' },
+      {
+        name: 'https url',
+        raw: launchLine({ url: `https://127.0.0.1:${service.port}/` }),
+        code: 'invalid_launch_output'
+      },
       {
         name: 'url with path',
-        raw: launchLine({ url: `http://127.0.0.1:${PORT}/api` }),
+        raw: launchLine({ url: `http://127.0.0.1:${service.port}/api` }),
         code: 'invalid_launch_output'
       },
       {
         name: 'url with query',
-        raw: launchLine({ url: `http://127.0.0.1:${PORT}/?x=1` }),
+        raw: launchLine({ url: `http://127.0.0.1:${service.port}/?x=1` }),
         code: 'invalid_launch_output'
       },
       {
         name: 'url with fragment',
-        raw: launchLine({ url: `http://127.0.0.1:${PORT}/#token=${TOKEN}` }),
+        raw: launchLine({ url: `http://127.0.0.1:${service.port}/#token=${TOKEN}` }),
         code: 'invalid_launch_output'
       },
       {
         name: 'url with credentials',
-        raw: launchLine({ url: `http://u:p@127.0.0.1:${PORT}/` }),
+        raw: launchLine({ url: `http://u:p@127.0.0.1:${service.port}/` }),
         code: 'invalid_launch_output'
       },
       {
         name: 'url port mismatch',
-        raw: launchLine({ url: `http://127.0.0.1:${PORT + 1}/` }),
+        raw: launchLine({ url: `http://127.0.0.1:${service.port + 1}/` }),
         code: 'invalid_launch_output'
       },
       {
@@ -1039,7 +1029,7 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
       },
       {
         name: 'string port',
-        raw: `${JSON.stringify(launchData({ port: String(PORT) }))}\n`,
+        raw: `${JSON.stringify(launchData({ port: String(service.port) }))}\n`,
         code: 'invalid_launch_output'
       },
       {
@@ -1126,7 +1116,7 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
     expect(findCall(calls, 'launcher').child.kills).toContain('SIGTERM');
   });
 
-  it('handles launcher timeout, tunnel timeout and partial failures', async () => {
+  it('handles launcher timeout and partial startup failures', async () => {
     const silentLauncher = createSpawner(call => {
       if (isPreflightCall(call)) respondPreflight(call);
     });
@@ -1137,23 +1127,10 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
     expect(silentLauncher.calls).toHaveLength(2);
     expect(findCall(silentLauncher.calls, 'launcher').child.kills).toContain('SIGTERM');
 
-    const silentTunnel = createSpawner(call => {
-      if (isPreflightCall(call)) respondPreflight(call);
-      else if (isLauncherCall(call)) call.child.stdout.write(launchLine());
-    });
-    await expectManagedError(
-      startManagedSsh(makeSpec({ tunnelTimeoutMs: 20 }), { spawn: silentTunnel.spawn }),
-      'tunnel_timeout'
-    );
-    expect(silentTunnel.calls).toHaveLength(3);
-    expect(findCall(silentTunnel.calls, 'launcher').child.kills).toContain('SIGTERM');
-    expect(findCall(silentTunnel.calls, 'tunnel').child.kills).toContain('SIGTERM');
-
     const tunnelExits = createSpawner(call => {
       if (isPreflightCall(call)) respondPreflight(call);
       else if (isLauncherCall(call)) call.child.stdout.write(launchLine());
       else {
-        call.child.stderr.write(tunnelBindFailure(PORT));
         call.child.exit(255, null);
       }
     });
@@ -1237,25 +1214,19 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
     expect(silentLauncher.calls).toHaveLength(2);
 
     const tunnelController = new AbortController();
-    const stalledTunnel = createSpawner(call => {
-      if (isPreflightCall(call)) respondPreflight(call);
-      else if (isLauncherCall(call)) call.child.stdout.write(launchLine());
-    });
-    const tunnelling = startManagedSsh(makeSpec({ signal: tunnelController.signal }), {
-      spawn: stalledTunnel.spawn
-    });
-    await waitFor(() => stalledTunnel.calls.length === 3);
-    tunnelController.abort();
-    await expectManagedError(tunnelling, 'cancelled');
-    expect(stalledTunnel.calls).toHaveLength(3);
-    expect(findCall(stalledTunnel.calls, 'launcher').child.kills).toContain('SIGTERM');
-    const stalledTunnelCall = findCall(stalledTunnel.calls, 'tunnel');
-    expect(stalledTunnelCall.child.kills).toContain('SIGTERM');
-
-    // Late success sequence and exit after cancellation are ignored.
-    stalledTunnelCall.child.stderr.write(tunnelSuccessSequence());
-    stalledTunnelCall.child.exit(0, null);
-    await tick();
+    const listener = await listenJson(() => {});
+    try {
+      const { spawn, calls } = standardSpawner(listener.port);
+      const pending = startManagedSsh(makeSpec({ signal: tunnelController.signal }), { spawn });
+      await waitFor(() => listener.requests.length === 1);
+      tunnelController.abort();
+      await expectManagedError(pending, 'cancelled');
+      for (const kind of ['launcher', 'tunnel'] as const) {
+        expect(findCall(calls, kind).child.kills).toContain('SIGTERM');
+      }
+    } finally {
+      await listener.close();
+    }
   });
 
   it('reports unexpected tunnel and launcher exits after startup', async () => {
@@ -1297,75 +1268,29 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
     expect(secondExits).toHaveLength(1);
     expect(secondTunnel.child.kills).toContain('SIGTERM');
     // Late bind confirmation after launcher loss is ignored.
-    secondTunnel.child.stderr.write(tunnelSuccessSequence());
     await tick();
   });
 
-  it('does not treat the pre-bind prefix as success and discloses no token to a pre-existing listener', async () => {
-    const listener = await listenJson((_url, _auth, res) => {
-      jsonResponse(res, 200, {
-        ok: true,
-        name: 'texpane',
-        version: TEXPANE_VERSION,
-        protocol: 2
+  it.each([undefined, 'malformed', '0'.repeat(64)])(
+    'rejects a lookalike listener with proof %s without disclosing the token',
+    async proof => {
+      const listener = await listenJson((_url, _auth, res) => {
+        if (proof) res.setHeader('X-TeXPane-Proof', proof);
+        jsonResponse(res, 200, { ok: true, name: 'texpane', version: TEXPANE_VERSION, protocol: 2 });
       });
-    });
-    try {
-      const port = listener.port;
-      let prefixSent = false;
-      let releaseFailure: () => void = () => {};
-      const failureGate = new Promise<void>(resolve => {
-        releaseFailure = resolve;
-      });
-      const { spawn, calls } = createSpawner(call => {
-        if (isPreflightCall(call)) {
-          respondPreflight(call);
-        } else if (isLauncherCall(call)) {
-          call.child.stdout.write(launchLine({}, port));
-        } else {
-          // OpenSSH emits both forwarding lines before attempting the bind.
-          call.child.stderr.write(tunnelFalseSuccessPrefix(port));
-          prefixSent = true;
-          void failureGate.then(() => {
-            call.child.stderr.write(tunnelBindFailure(port));
-            call.child.exit(255, null);
-          });
+      try {
+        const { spawn, calls } = standardSpawner(listener.port);
+        const error = await expectManagedError(startManagedSsh(makeSpec(), { spawn }), 'tunnel_failed');
+        expect(error.message).not.toContain(TOKEN);
+        expect(listener.requests).toEqual([{ url: '/api/health', auth: undefined }]);
+        for (const kind of ['launcher', 'tunnel'] as const) {
+          expect(findCall(calls, kind).child.kills).toContain('SIGTERM');
         }
-      });
-      let settled = false;
-      let connected: ManagedSshConnection | null = null;
-      let caught: unknown;
-      startManagedSsh(makeSpec({ tunnelTimeoutMs: 500 }), { spawn }).then(
-        connection => {
-          settled = true;
-          connected = connection;
-        },
-        error => {
-          settled = true;
-          caught = error;
-        }
-      );
-      await waitFor(() => prefixSent, 2000, 1);
-      await tick();
-      expect(settled).toBe(false);
-      expect(connected).toBeNull();
-      releaseFailure();
-      await waitFor(() => settled, 2000, 1);
-      expect(connected).toBeNull();
-      expect(caught).toBeInstanceOf(ManagedSshError);
-      const error = caught as ManagedSshError;
-      expect(error.code).toBe('tunnel_failed');
-      expect(error.message).not.toContain(TOKEN);
-      await tick();
-      expect(listener.requests).toEqual([]);
-      expect(findCall(calls, 'launcher').child.kills).toContain('SIGTERM');
-      for (const call of calls) {
-        expect(collectAllText(call)).not.toContain(TOKEN);
+      } finally {
+        await listener.close();
       }
-    } finally {
-      await listener.close();
     }
-  });
+  );
 
   it('unsubscribes exit listeners and treats a process that never exits as bounded', async () => {
     const { spawn, calls } = standardSpawner();
@@ -1386,7 +1311,7 @@ describe('managed SSH startup failures, cancellation and malformed data', () => 
   });
 });
 
-describe('managed SSH config preflight and post-bind readiness', () => {
+describe('managed SSH config preflight', () => {
   it('rejects configured forwardings and unsafe SSH settings before spawning the launcher', async () => {
     const unsafeLines = [
       'localforward [127.0.0.1]:41111 [127.0.0.1]:41111',
@@ -1522,12 +1447,10 @@ describe('managed SSH config preflight and post-bind readiness', () => {
           respondPreflight(call, preflightOutput([], DESTINATION), 0, stderr);
         } else if (isLauncherCall(call)) {
           call.child.stdout.write(launchLine());
-        } else {
-          call.child.stderr.write(tunnelSuccessSequence(PORT));
         }
       });
       const connection = await startManagedSsh(makeSpec(), { spawn });
-      expect(connection.port).toBe(PORT);
+      expect(connection.port).toBe(service.port);
       expect(calls).toHaveLength(3);
       const preflights = calls.filter(isPreflightCall);
       expect(preflights).toHaveLength(1);
@@ -1552,12 +1475,10 @@ describe('managed SSH config preflight and post-bind readiness', () => {
         call.child.exit(0, null);
       } else if (isLauncherCall(call)) {
         call.child.stdout.write(launchLine());
-      } else {
-        call.child.stderr.write(tunnelSuccessSequence(PORT));
       }
     });
     const connection = await startManagedSsh(makeSpec(), { spawn: fragmented.spawn });
-    expect(connection.port).toBe(PORT);
+    expect(connection.port).toBe(service.port);
     expect(fragmented.calls).toHaveLength(3);
     await connection.close();
 
@@ -1608,7 +1529,7 @@ describe('managed SSH config preflight and post-bind readiness', () => {
           makeSpec({ approvedDestination: approveSshDestination(destination) }),
           { spawn: spawner.spawn }
         );
-        expect(connection.port).toBe(PORT);
+        expect(connection.port).toBe(service.port);
         expect(spawner.calls).toHaveLength(3);
         expect(spawner.calls.filter(isPreflightCall)).toHaveLength(1);
         await connection.close();
@@ -1651,112 +1572,62 @@ describe('managed SSH config preflight and post-bind readiness', () => {
       }
     }
   });
+});
 
-  it('never accepts the pre-bind forwarding prefix as readiness', async () => {
-    const { spawn, calls } = createSpawner(call => {
-      if (isPreflightCall(call)) respondPreflight(call);
-      else if (isLauncherCall(call)) call.child.stdout.write(launchLine());
-      else call.child.stderr.write(tunnelFalseSuccessPrefix(PORT));
-    });
-    await expectManagedError(startManagedSsh(makeSpec({ tunnelTimeoutMs: 30 }), { spawn }), 'tunnel_timeout');
-    expect(findCall(calls, 'launcher').child.kills).toContain('SIGTERM');
-    expect(findCall(calls, 'tunnel').child.kills).toContain('SIGTERM');
-  });
-
-  it('requires the complete real post-bind sequence even when fragmented across chunks', async () => {
-    const full = tunnelSuccessSequence(PORT);
-    const enteringIndex = full.indexOf('debug1: Entering interactive session.');
-    expect(enteringIndex).toBeGreaterThan(0);
-    const before = full.slice(0, enteringIndex);
-    const after = full.slice(enteringIndex);
-    let prefixWritten = false;
-    let enteringWritten = false;
-    let releaseAfterPrefix: () => void = () => {};
-    const afterPrefixGate = new Promise<void>(resolve => {
-      releaseAfterPrefix = resolve;
-    });
-    const { spawn, calls } = createSpawner(call => {
-      if (isPreflightCall(call)) {
-        respondPreflight(call);
-      } else if (isLauncherCall(call)) {
-        call.child.stdout.write(launchLine());
-      } else {
-        const writeFragmented = (text: string, done: () => void): void => {
-          let offset = 0;
-          const step = (): void => {
-            if (offset >= text.length) {
-              done();
-              return;
-            }
-            call.child.stderr.write(text.slice(offset, offset + 7));
-            offset += 7;
-            setImmediate(step);
-          };
-          step();
-        };
-        writeFragmented(before, () => {
-          prefixWritten = true;
-          void afterPrefixGate.then(() => {
-            writeFragmented(after, () => {
-              enteringWritten = true;
-            });
-          });
-        });
-      }
-    });
-    let settled = false;
-    let connection: ManagedSshConnection | null = null;
-    let caught: unknown;
-    startManagedSsh(makeSpec({ tunnelTimeoutMs: 500 }), { spawn }).then(
-      value => {
-        settled = true;
-        connection = value;
-      },
-      error => {
-        settled = true;
-        caught = error;
-      }
-    );
-    await waitFor(() => prefixWritten, 2000, 1);
-    await tick();
-    expect(settled).toBe(false);
-    expect(connection).toBeNull();
-    releaseAfterPrefix();
-    await waitFor(() => settled && enteringWritten, 2000, 1);
-    expect(caught).toBeUndefined();
-    expect(connection).not.toBeNull();
-    expect(connection!.port).toBe(PORT);
-    expect(calls).toHaveLength(3);
-    await connection!.close();
-  });
-
-  it('rejects stray forwarding debug lines, malformed lines and out-of-order readiness patterns', async () => {
-    const sequences = [
-      tunnelFalseSuccessPrefix(PORT) +
-        'debug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\r\n' +
-        `debug1: Local connections to 127.0.0.1:${PORT + 1} forwarded to remote address 127.0.0.1:9\r\n`,
-      tunnelFalseSuccessPrefix(PORT) +
-        'debug1: Remote connections from LOCALHOST:9 forwarded to local address 127.0.0.1:9\r\n',
-      tunnelFalseSuccessPrefix(PORT) + 'debug1: Entering interactive session.\r\n',
-      tunnelSuccessSequence(PORT + 1),
-      tunnelFalseSuccessPrefix(PORT) +
-        'debug1: channel 1: new port-listener [port listener] (inactive timeout: 0)\r\n' +
-        'debug1: Entering interactive session.\r\n',
-      tunnelFalseSuccessPrefix(PORT) +
-        'debug1: channel 0: new port-listener [port listener] (inactive timeout: 99)\r\n' +
-        'debug1: Entering interactive session.\r\n',
-      'x'.repeat(9000)
-    ];
-    for (const sequence of sequences) {
-      const { spawn, calls } = createSpawner(call => {
+describe('managed tunnel readiness', () => {
+  it.each([
+    '',
+    'debug1: channel 0: new port-listener [port listener] (inactive timeout: 0.000000)\r\n',
+    'unrecognized diagnostic'
+  ])('accepts a proven service regardless of SSH diagnostics (%#)', async diagnostic => {
+    const listener = await listenJson(() => {}, true);
+    try {
+      const { spawn } = createSpawner(call => {
         if (isPreflightCall(call)) respondPreflight(call);
-        else if (isLauncherCall(call)) call.child.stdout.write(launchLine());
-        else call.child.stderr.write(sequence);
+        else if (isLauncherCall(call)) call.child.stdout.write(launchLine({}, listener.port));
+        else if (diagnostic) call.child.stderr.write(diagnostic);
       });
-      await expectManagedError(startManagedSsh(makeSpec(), { spawn }), 'tunnel_failed');
-      await tick();
-      expect(findCall(calls, 'launcher').child.kills).toContain('SIGTERM');
-      expect(findCall(calls, 'tunnel').child.kills).toContain('SIGTERM');
+      const connection = await startManagedSsh(makeSpec(), { spawn });
+      await connection.close();
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it('retries until the SSH listener binds and the service answers', async () => {
+    const server = http.createServer((req, res) => answerChallenge(req, res, TOKEN));
+    const listen = (port: number) =>
+      new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+    await listen(0);
+    const port = (server.address() as AddressInfo).port;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    const { spawn, calls } = standardSpawner(port);
+    const pending = startManagedSsh(makeSpec({ tunnelTimeoutMs: 2000 }), { spawn });
+    try {
+      await waitFor(() => calls.some(isTunnelCall));
+      await new Promise(resolve => setTimeout(resolve, 80));
+      await listen(port);
+      const connection = await pending;
+      await connection.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it('times out and closes both children if a listener never answers', async () => {
+    const listener = await listenJson(() => {});
+    try {
+      const { spawn, calls } = standardSpawner(listener.port);
+      await expectManagedError(startManagedSsh(makeSpec({ tunnelTimeoutMs: 150 }), { spawn }), 'tunnel_timeout');
+      expect(listener.requests).toEqual([{ url: '/api/health', auth: undefined }]);
+      for (const kind of ['launcher', 'tunnel'] as const) {
+        expect(findCall(calls, kind).child.kills).toContain('SIGTERM');
+      }
+    } finally {
+      await listener.close();
     }
   });
 });

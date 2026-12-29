@@ -7,6 +7,7 @@ import {
   ProjectWordCounter,
   REMOTE_PROTOCOL_VERSION,
   TEXPANE_VERSION,
+  tunnelProof,
   WorkspaceSession,
   isForbiddenSegment,
   normalizeRelativePath,
@@ -449,6 +450,15 @@ export class TexPaneServer {
     pathname: string,
     url: URL
   ): Promise<void> {
+    if (pathname === '/api/health' && method === 'HEAD') {
+      const challenge = req.headers['x-texpane-challenge'];
+      if (typeof challenge !== 'string' || !/^[a-f0-9]{64}$/.test(challenge)) {
+        throw new HttpError(400, 'invalid_challenge', 'Invalid tunnel challenge.');
+      }
+      res.setHeader('X-TeXPane-Proof', tunnelProof(this.token, challenge));
+      res.end();
+      return;
+    }
     if (pathname === '/api/health' && method === 'GET') {
       json(res, 200, {
         ok: true,

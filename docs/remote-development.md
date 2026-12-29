@@ -73,6 +73,8 @@ Click the information icon beside a Node.js error to see the troubleshooting ste
 | **The remote service is not TeXPane.**, **The remote TeXPane version does not match this plugin.** or **The remote TeXPane service rejected this connection. Try again.** | Use the matching plugin and remote service versions. Click **Disconnect** if needed, then **Connect** again to start a fresh temporary service. |
 | Compilation is disabled, or enabling compilation is requested first. | Enable compilation in the sidebar for a trusted remote project. Check that TeX tools are installed on the project host. Managed sessions return to disabled after reconnect. |
 
+For SSH diagnostics, run `ssh -v -T -o BatchMode=yes -o StrictHostKeyChecking=yes your-host true` with the approved alias. This checks SSH login only. TeXPane also checks that the forwarded service can answer a fresh challenge before sending credentials. A port conflict or an unrelated listener can prevent that check from succeeding. Retry to request a new port. Redact account details, paths and host names before sharing diagnostic output.
+
 ## Limits
 
 - Managed SSH starts one temporary server per connected workspace. Use separate connections for separate workspace roots.

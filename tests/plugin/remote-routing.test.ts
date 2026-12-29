@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { emptyStats } from '@texpane/core';
+import { emptyStats, TEXPANE_VERSION } from '@texpane/core';
 import {
   startTexPaneServer,
   type TexPaneServer,
@@ -98,11 +98,10 @@ case " $* " in
     printf 'debug1: /etc/ssh/ssh_config line 1: Applying options for %s\n' "$dest" >&2
     exit 0 ;;
   *" -N "*)
-    printf 'debug1: Local connections to 127.0.0.1:${info.port} forwarded to remote address 127.0.0.1:${info.port}\\ndebug1: Local forwarding listening on 127.0.0.1 port ${info.port}.\\ndebug1: channel 0: new port-listener [port listener] (inactive timeout: 0)\\ndebug1: Entering interactive session.\\n' >&2
     exec sleep 30
     ;;
   *)
-    printf '{"url":"http://127.0.0.1:${info.port}/","token":"${TOKEN}","port":${info.port},"host":"127.0.0.1","projectRoot":"${info.projectRoot}","stateDir":"/tmp/texpane-managed-state","version":"0.2.0"}\\n'
+    printf '{"url":"http://127.0.0.1:${info.port}/","token":"${TOKEN}","port":${info.port},"host":"127.0.0.1","projectRoot":"${info.projectRoot}","stateDir":"/tmp/texpane-managed-state","version":"${TEXPANE_VERSION}"}\\n'
     cat >/dev/null
     ;;
 esac

@@ -2,7 +2,13 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_REVISION_RANGE_BYTES, ProjectError, sha256Hex, type WorkspaceSession } from '@texpane/core';
+import {
+  MAX_REVISION_RANGE_BYTES,
+  ProjectError,
+  sha256Hex,
+  tunnelProof,
+  type WorkspaceSession
+} from '@texpane/core';
 import { startTexPaneServer, TexPaneServer, type TexPaneServerInfo } from '../src/server.js';
 import { makeTempDir, removeDir, waitFor, writeText } from '../../../tests/helpers/fs.js';
 
@@ -135,6 +141,26 @@ afterEach(async () => {
 describe('TexPaneServer security', () => {
   it('rejects non-loopback hosts at construction', () => {
     expect(() => new TexPaneServer({ projectRoot: root, stateDir, host: '0.0.0.0' })).toThrow(/loopback/);
+  });
+
+  it('proves the launch token only for well-formed tunnel challenges', async () => {
+    await start();
+    const probe = (challenge: string) =>
+      fetch(info.url + 'api/health', {
+        method: 'HEAD',
+        headers: { 'X-TeXPane-Challenge': challenge }
+      });
+    for (const challenge of ['short', 'g'.repeat(64), 'a'.repeat(65)]) {
+      const response = await probe(challenge);
+      expect(response.status).toBe(400);
+      expect(response.headers.has('x-texpane-proof')).toBe(false);
+    }
+    for (const challenge of ['a'.repeat(64), 'b'.repeat(64)]) {
+      const response = await probe(challenge);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-texpane-proof')).toBe(tunnelProof(TOKEN, challenge));
+      expect(await response.text()).toBe('');
+    }
   });
 
   it('accepts only the worker bearer token and keeps credentials out of responses', async () => {

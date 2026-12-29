@@ -1,5 +1,9 @@
 # TeXPane for VS Code
 
+## 0.2.3
+
+- This release fixes managed SSH connections in Orca. VS Code features and settings are unchanged.
+
 ## 0.2.2
 
 - This release fixes keyboard search in the Orca editor. VS Code features and settings are unchanged.
