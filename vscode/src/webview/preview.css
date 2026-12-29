@@ -309,11 +309,13 @@ body.vscode-high-contrast-light .zoom-label:focus-visible {
 }
 
 /* Compact toolbars in narrow panels. */
-@media (max-width: 460px) {
+@media (max-width: 560px) {
   .source-btn span {
     display: none;
   }
+}
 
+@media (max-width: 460px) {
   .toolbar {
     min-height: 32px;
     gap: 2px;

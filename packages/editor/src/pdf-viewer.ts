@@ -1,15 +1,9 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
-import {
-  extractTextBoxes,
-  inferTextPosition,
-  type ReadingPosition,
-  type TextBox,
-  type VisibleRect,
-  type TextItemLike
-} from './pdf-position.js';
+import { inferTextPosition, type ReadingPosition, type VisibleRect } from './pdf-position.js';
 import { anchoredScrollOffset, clampZoom, fitWidthZoom, pageBoxSize, wheelZoomFactor } from './pdf-zoom.js';
 import { resolveUiLocale } from './locale.js';
+import { PdfReader } from './pdf-reader.js';
 import {
   PageAcquisitionScheduler,
   anchorScrollTop,
@@ -69,6 +63,8 @@ export interface PdfViewerCallbacks {
 }
 
 export interface PdfViewerOptions {
+  /** Host toolbar slot for the shared PDF navigation controls. */
+  tools: HTMLElement;
   /** Local PDF.js CMaps and fonts bundled by the host. */
   assets?: { CMapReaderFactory: object; StandardFontDataFactory: object };
   /**
@@ -95,18 +91,7 @@ interface PageEntry {
   task: RenderTask | null;
 }
 
-interface OpenContext {
-  scrollLeft?: number;
-  ratio: number;
-  previousZoom: number;
-  previousMode: 'fit' | 'custom';
-  previousPage: number;
-  anchor: ViewportAnchor | null;
-}
-
 const DEFAULT_HIGHLIGHT_DURATION_MS = 3200;
-const MAX_CACHED_TEXT_PAGES = 4;
-const MAX_TEXT_ITEMS_PER_PAGE = 12_000;
 const PAGE_ACQUISITION_CONCURRENCY = 2;
 const BACKGROUND_ACQUISITION_CHUNK = 4;
 
@@ -120,13 +105,14 @@ export class PdfViewer {
   private readonly assets: PdfViewerOptions['assets'];
   private readonly highlightDurationMs: number;
   private readonly text: PdfViewerText;
+  private readonly readerOptions: Pick<PdfViewerOptions, 'tools' | 'locale'>;
+  private reader: PdfReader | null = null;
   private doc: PDFDocumentProxy | null = null;
   private loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
   private acquisition: PageAcquisitionScheduler<PDFPageProxy> | null = null;
   private generation = 0;
   private entries: PageEntry[] = [];
   private readonly renderedEntries = new Set<PageEntry>();
-  private renderTasks = new Set<RenderTask>();
   private zoom = 1;
   private zoomMode: 'fit' | 'custom' = 'fit';
   private loading = false;
@@ -137,7 +123,7 @@ export class PdfViewer {
   private scrollRaf = 0;
   private resizeRaf = 0;
   private readonly listeners = new AbortController();
-  private resizeObserver: ResizeObserver | null = null;
+  private readonly resizeObserver: ResizeObserver;
   private pumpRunning = false;
   private pumpAgain = false;
   /** True while a pointer-anchored wheel/pinch zoom gesture is applying temporary layout. */
@@ -154,10 +140,10 @@ export class PdfViewer {
   /** Last ordinary click on the current document, in page-local PDF points. */
   private readingClick: ReadingPosition | null = null;
   private readingPositionToken = 0;
-  private readonly textBoxCache = new Map<PageEntry, Promise<TextBox[] | null>>();
 
-  constructor(container: HTMLElement, callbacks: PdfViewerCallbacks, options: PdfViewerOptions = {}) {
+  constructor(container: HTMLElement, callbacks: PdfViewerCallbacks, options: PdfViewerOptions) {
     this.assets = options.assets;
+    this.readerOptions = { tools: options.tools, locale: options.locale };
     const highlightDurationMs = Number(options.highlightDurationMs);
     this.highlightDurationMs =
       options.highlightDurationMs !== undefined && Number.isFinite(highlightDurationMs) && highlightDurationMs >= 0
@@ -173,6 +159,7 @@ export class PdfViewer {
     this.container.addEventListener(
       'scroll',
       () => {
+        this.reader?.dismiss();
         if (this.scrollRaf) return;
         this.scrollRaf = requestAnimationFrame(() => {
           this.scrollRaf = 0;
@@ -192,40 +179,30 @@ export class PdfViewer {
     this.container.addEventListener('dblclick', event => this.handleDoubleClick(event), {
       signal: this.listeners.signal
     });
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(() => {
-        // Fitting pages can itself change scrollbar visibility. Defer those
-        // writes beyond the observer delivery cycle, and skip hidden tabs.
-        if (this.resizeRaf || !this.doc) return;
-        this.resizeRaf = requestAnimationFrame(() => {
-          this.resizeRaf = 0;
-          if (!this.doc || !this.entries.length || !this.container.clientWidth) return;
-          if (this.zoomMode === 'fit') {
-            const next = this.computeFitZoom();
-            if (Math.abs(next - this.zoom) > 0.01) {
-              this.zoom = next;
-              this.layoutPages(true);
-              this.emit();
-            }
+    this.resizeObserver = new ResizeObserver(() => {
+      // Fitting pages can itself change scrollbar visibility. Defer those
+      // writes beyond the observer delivery cycle, and skip hidden tabs.
+      if (this.resizeRaf || !this.doc) return;
+      this.resizeRaf = requestAnimationFrame(() => {
+        this.resizeRaf = 0;
+        if (!this.doc || !this.entries.length || !this.container.clientWidth) return;
+        if (this.zoomMode === 'fit') {
+          const next = this.computeFitZoom();
+          if (Math.abs(next - this.zoom) > 0.01) {
+            this.zoom = next;
+            this.layoutPages(true);
+            this.emit();
           }
-          this.scheduleRender();
-        });
+        }
+        this.scheduleRender();
       });
-      observer.observe(this.container);
-      this.resizeObserver = observer;
-    }
+    });
+    this.resizeObserver.observe(this.container);
   }
 
   private emit(): void {
-    this.callbacks.onStatus({
-      loaded: this.doc !== null,
-      loading: this.loading,
-      error: this.error,
-      page: this.currentPage,
-      pageCount: this.entries.length,
-      zoom: this.zoom,
-      zoomMode: this.zoomMode
-    });
+    this.reader?.setPage(this.currentPage);
+    this.callbacks.onStatus(this.getState());
   }
 
   private renderPlaceholder(): void {
@@ -247,10 +224,6 @@ export class PdfViewer {
     this.placeholder.style.display = this.entries.length > 0 ? 'none' : 'flex';
   }
 
-  get pageCount(): number {
-    return this.entries.length;
-  }
-
   getState(): PdfStatus {
     return {
       loaded: this.doc !== null,
@@ -267,54 +240,42 @@ export class PdfViewer {
   setRenderingSuspended(suspended: boolean): void {
     if (suspended === this.renderingSuspended) return;
     this.renderingSuspended = suspended;
+    this.reader?.suspend(suspended);
     if (suspended) {
+      this.readingPositionToken++;
       this.pumpAgain = false;
-      this.textBoxCache.clear();
-      for (const entry of this.entries) this.releaseEntry(entry);
+      for (const entry of this.renderedEntries) this.releaseEntry(entry);
     } else {
       this.scheduleRender();
     }
   }
 
+  private cancelRender(entry: PageEntry): void {
+    entry.task?.cancel();
+    entry.task = null;
+    entry.renderKey = null;
+  }
+
   private cancelRenders(): void {
-    for (const task of this.renderTasks) {
-      try {
-        task.cancel();
-      } catch {
-        /* ignore */
-      }
-    }
-    this.renderTasks.clear();
-    this.renderedEntries.clear();
-    for (const entry of this.entries) {
-      entry.task = null;
-      entry.renderKey = null;
-    }
+    // Keep the painted pages visible until the zoom gesture settles.
+    for (const entry of this.renderedEntries) this.cancelRender(entry);
   }
 
   private releaseEntry(entry: PageEntry): void {
-    if (entry.task) {
-      try {
-        entry.task.cancel();
-      } catch {
-        /* ignore */
-      }
-      this.renderTasks.delete(entry.task);
-      entry.task = null;
-    }
-    entry.renderKey = null;
+    this.reader?.release(entry.number);
+    this.cancelRender(entry);
     this.renderedEntries.delete(entry);
     // Drop the backing store of off-screen pages so memory stays bounded.
     if (entry.canvas.width !== 0) entry.canvas.width = 0;
     if (entry.canvas.height !== 0) entry.canvas.height = 0;
+    entry.proxy?.cleanup();
   }
 
   private clearEntries(): void {
     if (this.highlightTimer) clearTimeout(this.highlightTimer);
     this.highlightTimer = null;
     this.highlightEl = null;
-    this.textBoxCache.clear();
-    for (const entry of this.entries) this.releaseEntry(entry);
+    for (const entry of this.renderedEntries) this.releaseEntry(entry);
     this.entries = [];
     for (const child of Array.from(this.container.children)) {
       if (child !== this.placeholder) child.remove();
@@ -466,7 +427,10 @@ export class PdfViewer {
   }
 
   captureViewport(): PdfViewport | null {
-    if (!this.doc || this.loading) return null;
+    return this.doc && !this.loading ? this.viewportSnapshot() : null;
+  }
+
+  private viewportSnapshot(): PdfViewport | null {
     const { scrollTop, scrollLeft } = this.container;
     const anchor = captureViewportAnchor(this.spanSource(), scrollTop);
     return anchor && { anchor, scrollLeft, zoom: this.zoom, zoomMode: this.zoomMode };
@@ -477,31 +441,20 @@ export class PdfViewer {
     if (!this.doc || this.loading) return;
     this.cancelZoomGesture();
     this.invalidateReadingPosition();
+    this.applyViewport(view);
+    this.scheduleRender();
+    this.emit();
+  }
+
+  private applyViewport(view: PdfViewport): void {
     this.zoomMode = view.zoomMode;
     const zoom = view.zoomMode === 'fit' ? this.computeFitZoom() : clampZoom(view.zoom);
-    if (zoom !== this.zoom) {
+    if (this.loading || zoom !== this.zoom) {
       this.zoom = zoom;
       this.layoutPages(false);
     }
     this.container.scrollLeft = view.scrollLeft;
     this.restoreAnchor(view.anchor);
-    this.scheduleRender();
-    this.emit();
-  }
-
-  private captureContext(preserve: boolean): OpenContext {
-    const el = this.container;
-    const scrollable = preserve && el.scrollHeight > el.clientHeight;
-    return {
-      ratio: scrollable ? el.scrollTop / (el.scrollHeight - el.clientHeight) : 0,
-      previousZoom: this.zoom,
-      previousMode: this.zoomMode,
-      previousPage: this.currentPage,
-      anchor:
-        preserve && this.entries.length > 0 && scrollable
-          ? captureViewportAnchor(this.spanSource(), el.scrollTop)
-          : null
-    };
   }
 
   private spanSource(): PageSpanSource {
@@ -527,20 +480,11 @@ export class PdfViewer {
   }
 
   /** Takes ownership of the completed host buffer. Refresh requests fresh bytes from the host. */
-  async loadBytes(data: Uint8Array, preserve: boolean | PdfViewport = true): Promise<void> {
+  async loadBytes(data: Uint8Array, view = this.viewportSnapshot()): Promise<void> {
     const gen = ++this.generation;
+    this.reader?.destroy();
+    this.reader = null;
     this.invalidateReadingPosition();
-    const context =
-      typeof preserve === 'boolean'
-        ? this.captureContext(preserve)
-        : {
-            ratio: 0,
-            previousZoom: clampZoom(preserve.zoom),
-            previousMode: preserve.zoomMode,
-            previousPage: preserve.anchor.page,
-            anchor: preserve.anchor,
-            scrollLeft: preserve.scrollLeft
-          };
     this.cancelZoomGesture();
     this.loading = true;
     this.error = null;
@@ -548,7 +492,7 @@ export class PdfViewer {
     this.cancelRenders();
     this.emit();
     try {
-      await this.openDocument(data, gen, context);
+      await this.openDocument(data, gen, view);
     } catch (err) {
       if (gen !== this.generation) return;
       if (err instanceof Error && /cancelled|canceled/i.test(err.name + err.message)) return;
@@ -564,13 +508,9 @@ export class PdfViewer {
     }
   }
 
-  private async openDocument(data: Uint8Array, gen: number, context: OpenContext): Promise<void> {
-    const oldDoc = this.doc;
+  private async openDocument(data: Uint8Array, gen: number, view: PdfViewport | null): Promise<void> {
     this.doc = null;
-    this.cancelAcquisition();
-    if (oldDoc) {
-      oldDoc.destroy().catch(() => undefined);
-    }
+    this.loadingTask?.destroy().catch(() => undefined);
     const params: Parameters<typeof pdfjsLib.getDocument>[0] = {
       data,
       isEvalSupported: false,
@@ -580,23 +520,34 @@ export class PdfViewer {
     const task = pdfjsLib.getDocument(params);
     this.loadingTask = task;
     const doc = await task.promise;
-    if (gen !== this.generation) {
-      doc.destroy().catch(() => undefined);
-      return;
-    }
+    if (gen !== this.generation) return;
     this.doc = doc;
     this.acquisition = new PageAcquisitionScheduler<PDFPageProxy>(pageNumber => doc.getPage(pageNumber), {
       concurrency: PAGE_ACQUISITION_CONCURRENCY
     });
-    this.zoomMode = context.previousMode;
-    this.zoom = context.previousZoom;
-    await this.preparePages(doc, gen, context);
+    await this.preparePages(doc, gen, view?.anchor.page ?? 1);
     if (gen !== this.generation) return;
-    if (this.zoomMode === 'fit') this.zoom = this.computeFitZoom();
-    this.layoutPages(false);
-    // Restore the reading position once page boxes are laid out, then render only the
-    // pages that are visible around that position.
-    this.restoreScroll(context);
+    this.reader = new PdfReader(doc, {
+      ...this.readerOptions,
+      container: this.container,
+      page: (number, background) => {
+        const entry = this.entries[number - 1];
+        if (!entry || gen !== this.generation || this.renderingSuspended) return Promise.resolve(null);
+        return this.acquireEntry(entry, background ? 'background' : 'urgent', gen);
+      },
+      capture: () => this.captureViewport(),
+      restore: view => this.restoreViewport(view),
+      visit: target => this.visit(target)
+    });
+    if (this.renderingSuspended) this.reader.suspend(true);
+    if (view) {
+      this.applyViewport(view);
+    } else {
+      if (this.zoomMode === 'fit') this.zoom = this.computeFitZoom();
+      this.layoutPages(false);
+      this.container.scrollTo(0, 0);
+      this.updateVisiblePage();
+    }
     this.scheduleRender();
     await this.whenRenderIdle();
     if (gen !== this.generation || this.doc !== doc) return;
@@ -616,11 +567,10 @@ export class PdfViewer {
     return scheduler.request(pageNumber, priority);
   }
 
-  private async preparePages(doc: PDFDocumentProxy, gen: number, context: OpenContext): Promise<void> {
-    const target = context.anchor ? context.anchor.page : context.previousPage;
-    const restoreNumber = target > 1 && target <= doc.numPages ? target : 0;
+  private async preparePages(doc: PDFDocumentProxy, gen: number, target: number): Promise<void> {
+    const restoreNumber = Math.min(doc.numPages, target);
     // Start the restored target page immediately; it is part of the first visible window.
-    const targetPromise = restoreNumber > 0 ? this.requestPage(restoreNumber, 'urgent', gen) : null;
+    const targetPromise = restoreNumber > 1 ? this.requestPage(restoreNumber, 'urgent', gen) : null;
     const first = await this.requestPage(1, 'urgent', gen);
     if (gen !== this.generation) return;
     if (!first) throw new Error('Failed to load page 1');
@@ -628,10 +578,6 @@ export class PdfViewer {
     if (gen !== this.generation) return;
     const firstViewport = first.getViewport({ scale: 1 });
     const estimate = { width: firstViewport.width, height: firstViewport.height };
-    if (this.zoomMode === 'fit') {
-      // Ensure zoom is computed before first layout.
-      this.zoom = clampZoom(this.fitWidthFor(estimate.width));
-    }
     this.clearEntries();
     for (let i = 1; i <= doc.numPages; i++) {
       const proxy = i === 1 ? first : i === restoreNumber ? restoreProxy : null;
@@ -660,6 +606,7 @@ export class PdfViewer {
   }
 
   private applyEntryBoxStyle(entry: PageEntry): void {
+    this.reader?.layer(entry.number)?.scale(this.zoom);
     const { width, height } = pageBoxSize(entry.width, entry.height, this.zoom);
     entry.wrapper.style.width = `${width}px`;
     entry.wrapper.style.height = `${height}px`;
@@ -731,17 +678,14 @@ export class PdfViewer {
     }
   }
 
-  private fitWidthFor(pageWidth: number): number {
-    return fitWidthZoom(this.container.clientWidth, pageWidth);
-  }
-
   private computeFitZoom(): number {
     const first = this.entries[0];
     if (!first) return 1;
-    return clampZoom(this.fitWidthFor(first.width));
+    return clampZoom(fitWidthZoom(this.container.clientWidth, first.width));
   }
 
   private layoutPages(preservePosition: boolean): void {
+    this.reader?.dismiss();
     const anchor = preservePosition ? captureViewportAnchor(this.spanSource(), this.container.scrollTop) : null;
     for (const entry of this.entries) this.applyEntryBoxStyle(entry);
     if (!preservePosition) return;
@@ -784,7 +728,7 @@ export class PdfViewer {
     // Deferred while a pinch/wheel zoom gesture is active; one redraw happens on settle.
     if (this.zooming) return;
     const visible = new Set(this.visibleEntries());
-    for (const entry of Array.from(this.renderedEntries)) {
+    for (const entry of this.renderedEntries) {
       if (!visible.has(entry)) this.releaseEntry(entry);
     }
     this.pumpRender();
@@ -857,43 +801,22 @@ export class PdfViewer {
     const viewport = proxy.getViewport({ scale });
     entry.canvas.width = Math.max(1, Math.floor(viewport.width));
     entry.canvas.height = Math.max(1, Math.floor(viewport.height));
+    this.renderedEntries.add(entry);
     const ctx = entry.canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
     const task = proxy.render({ canvasContext: ctx, viewport });
     entry.task = task;
-    this.renderTasks.add(task);
-    this.renderedEntries.add(entry);
     try {
       await task.promise;
       if (gen === this.generation && entry.task === task && this.entries[entry.number - 1] === entry) {
         entry.renderKey = key;
+        this.reader?.mount(proxy, entry.wrapper, this.zoom);
       }
     } catch {
       /* Cancelled or failed single-page renders are retried when the page is visible again. */
     } finally {
       if (entry.task === task) entry.task = null;
-      this.renderTasks.delete(task);
     }
-  }
-
-  private restoreScroll(context: OpenContext): void {
-    const el = this.container;
-    if (context.scrollLeft !== undefined) el.scrollLeft = context.scrollLeft;
-    if (context.anchor && this.entries.length > 0) {
-      this.restoreAnchor(context.anchor);
-      return;
-    }
-    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (context.ratio > 0 && maxScroll > 0) {
-      el.scrollTop = context.ratio * maxScroll;
-      this.updateVisiblePage();
-      return;
-    }
-    if (context.previousPage > 1 && this.entries.length > 0) {
-      const entry = this.entries[Math.min(this.entries.length, context.previousPage) - 1];
-      if (entry) el.scrollTop = entry.wrapper.offsetTop;
-    }
-    this.updateVisiblePage();
   }
 
   private updateVisiblePage(): void {
@@ -910,22 +833,52 @@ export class PdfViewer {
     }
   }
 
-  private clickedPage(event: MouseEvent): PageEntry | null {
-    if (!this.doc || event.button !== 0 || !(this.zoom > 0)) return null;
-    const target = event.target instanceof Element ? event.target.closest('.pdf-page') : null;
-    if (!target) return null;
-    const entry = this.entries[Number(target.getAttribute('data-page')) - 1];
-    return entry && entry.wrapper === target ? entry : null;
+  private clickPosition(event: MouseEvent): ReadingPosition | null {
+    if (!this.doc || this.loading || event.button !== 0 || !(event.target instanceof Element)) return null;
+    const target = event.target.closest<HTMLElement>('.pdf-page');
+    if (!target || event.target.closest('.pdf-link')) return null;
+    const entry = this.entries[Number(target.dataset.page) - 1];
+    if (!entry || entry.wrapper !== target) return null;
+    const rect = target.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    const x = (event.clientX - rect.left) / this.zoom;
+    const y = (event.clientY - rect.top) / this.zoom;
+    if (!(x >= 0 && x <= entry.width && y >= 0 && y <= entry.height)) return null;
+    return { page: entry.number, x, y };
+  }
+
+  private handleClick(event: MouseEvent): void {
+    if (event.detail > 1 || window.getSelection()?.isCollapsed === false) return;
+    const point = this.clickPosition(event);
+    if (!point) return;
+    this.readingPositionToken++;
+    this.readingClick = point;
   }
 
   private handleDoubleClick(event: MouseEvent): void {
-    const entry = this.clickedPage(event);
+    const point = this.clickPosition(event);
+    if (!point) return;
+    window.getSelection()?.removeAllRanges();
+    this.callbacks.onSyncToSource(point.page, point.x, point.y);
+  }
+
+  private visit({ page, x, y }: ReadingPosition): void {
+    const entry = this.entries[page - 1];
     if (!entry) return;
-    const rect = entry.wrapper.getBoundingClientRect();
-    const bx = (event.clientX - rect.left) / this.zoom;
-    const by = (event.clientY - rect.top) / this.zoom;
-    if (bx < 0 || by < 0) return;
-    this.callbacks.onSyncToSource(entry.number, bx, by);
+    this.cancelZoomGesture();
+    this.invalidateReadingPosition();
+    const el = this.container;
+    const left = entry.wrapper.offsetLeft + x * this.zoom;
+    el.scrollTo({
+      top: Math.max(0, entry.wrapper.offsetTop + y * this.zoom - Math.min(72, el.clientHeight * 0.16)),
+      left:
+        left < el.scrollLeft || left > el.scrollLeft + el.clientWidth
+          ? Math.max(0, left - el.clientWidth * 0.15)
+          : el.scrollLeft,
+      behavior: 'instant'
+    });
+    this.updateVisiblePage();
+    this.scheduleRender();
   }
 
   setZoom(zoom: number): void {
@@ -959,6 +912,7 @@ export class PdfViewer {
   }
 
   scrollToLocation(page: number, x: number, y: number, width: number, height: number): void {
+    this.reader?.cancelNavigation();
     this.invalidateReadingPosition();
     if (this.entries.length === 0) return;
     const index = Math.max(0, Math.min(this.entries.length - 1, Math.trunc(page) - 1));
@@ -1008,21 +962,6 @@ export class PdfViewer {
     this.readingPositionToken++;
   }
 
-  /** Records the last ordinary primary click on a page in page-local PDF points. */
-  private handleClick(event: MouseEvent): void {
-    if (event.detail > 1) return;
-    const entry = this.clickedPage(event);
-    if (!entry) return;
-    const rect = entry.wrapper.getBoundingClientRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return;
-    const x = (event.clientX - rect.left) / this.zoom;
-    const y = (event.clientY - rect.top) / this.zoom;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > entry.width || y > entry.height)
-      return;
-    this.readingPositionToken++;
-    this.readingClick = { page: entry.number, x, y };
-  }
-
   private isPagePointVisible(entry: PageEntry, x: number, y: number): boolean {
     if (this.entries[entry.number - 1] !== entry) return false;
     if (!(x >= 0 && y >= 0 && x <= entry.width && y <= entry.height)) return false;
@@ -1067,40 +1006,6 @@ export class PdfViewer {
     };
   }
 
-  private loadPageTextBoxes(entry: PageEntry, gen: number): Promise<TextBox[] | null> {
-    if (gen !== this.generation || this.entries[entry.number - 1] !== entry) return Promise.resolve(null);
-    const cached = this.textBoxCache.get(entry);
-    if (cached) {
-      this.textBoxCache.delete(entry);
-      this.textBoxCache.set(entry, cached);
-      return cached;
-    }
-    const promise = (async (): Promise<TextBox[] | null> => {
-      try {
-        const proxy = await this.acquireEntry(entry, 'urgent', gen);
-        if (!proxy || gen !== this.generation || this.entries[entry.number - 1] !== entry) return null;
-        const content = await proxy.getTextContent();
-        if (gen !== this.generation || this.entries[entry.number - 1] !== entry) return null;
-        const viewport = proxy.getViewport({ scale: 1 });
-        return extractTextBoxes(content.items as unknown as TextItemLike[], viewport.transform, {
-          maxItems: MAX_TEXT_ITEMS_PER_PAGE
-        });
-      } catch {
-        return null;
-      }
-    })();
-    this.textBoxCache.set(entry, promise);
-    while (this.textBoxCache.size > MAX_CACHED_TEXT_PAGES) {
-      const oldest = this.textBoxCache.keys().next().value as PageEntry | undefined;
-      if (oldest === undefined) break;
-      this.textBoxCache.delete(oldest);
-    }
-    void promise.then(boxes => {
-      if (boxes === null && this.textBoxCache.get(entry) === promise) this.textBoxCache.delete(entry);
-    });
-    return promise;
-  }
-
   /**
    * Returns a reading position in page-local PDF points (top-left origin, same coordinates as
    * double-click SyncTeX). Prefers the last ordinary click on the current document while its
@@ -1109,7 +1014,8 @@ export class PdfViewer {
    * page, or null when no text position can be established.
    */
   async getReadingPosition(): Promise<ReadingPosition | null> {
-    if (!this.doc || this.loading || this.entries.length === 0) return null;
+    const reader = this.reader;
+    if (!reader || this.loading || this.renderingSuspended) return null;
     const click = this.readingClick;
     if (click) {
       const entry = this.entries[click.page - 1];
@@ -1122,7 +1028,9 @@ export class PdfViewer {
     for (let attempt = 0; attempt < 2; attempt++) {
       const anchor = this.resolveTextAnchor();
       if (!anchor) return null;
-      const boxes = await this.loadPageTextBoxes(anchor.entry, gen);
+      const page = await this.acquireEntry(anchor.entry, 'urgent', gen);
+      if (!page || reader !== this.reader || token !== this.readingPositionToken) return null;
+      const boxes = await reader.text.boxes(page).catch(() => null);
       if (gen !== this.generation || token !== this.readingPositionToken || !this.doc || this.loading) return null;
       if (this.entries[anchor.entry.number - 1] !== anchor.entry) return null;
       const fresh = this.resolveTextAnchor();
@@ -1146,14 +1054,13 @@ export class PdfViewer {
 
   destroy(): void {
     this.generation++;
+    this.reader?.destroy();
+    this.reader = null;
     this.invalidateReadingPosition();
     this.cancelZoomGesture();
     this.cancelAcquisition();
     this.listeners.abort();
-    if (this.resizeObserver) {
-      this.resizeObserver.disconnect();
-      this.resizeObserver = null;
-    }
+    this.resizeObserver.disconnect();
     if (this.resizeRaf) {
       cancelAnimationFrame(this.resizeRaf);
       this.resizeRaf = 0;
@@ -1162,8 +1069,6 @@ export class PdfViewer {
       cancelAnimationFrame(this.scrollRaf);
       this.scrollRaf = 0;
     }
-    this.cancelRenders();
-    if (this.highlightTimer) clearTimeout(this.highlightTimer);
     if (this.loadingTask) this.loadingTask.destroy().catch(() => undefined);
     this.doc = null;
     this.loadingTask = null;

@@ -44,6 +44,12 @@ Cross-file navigation opens the target through the host and queues a short-lived
 
 The isolated editor bundles a local PDF.js interpreter, CMaps and standard fonts. The build rejects unexpected dynamic compilation sites. The viewer measures the first page and the restored reading position before it renders. It measures the remaining pages in small batches, giving visible pages priority. Only nearby pages retain canvas backing stores. File bytes, page elements and PDF.js caches still grow with the document.
 
+Both hosts use the same PDF reading controls. Each painted page owns a transparent PDF.js text layer and buttons for internal link annotations, scaled in page coordinates and released with the raster. The preview never dispatches PDF scripts, external links or file actions. Search extracts one page at a time and retains cumulative match counts. Only nearby pages need match markup. Suspending a preview pauses the scan and releases page layers. A new revision discards search results, temporary bookmarks and the previous 50 views.
+
+Selection, search, SyncTeX and citation previews share in-flight text extraction for each page. Only mounted layers retain completed text. SyncTeX and hover share a four-page cache of text coordinates. Refreshing the PDF and returning from a link restore the same page anchor, horizontal offset and zoom.
+
+After a short hover delay, the viewer uses the link destination and text coordinates to identify the column and reference. Ambiguous targets keep their surrounding context. PDF.js renders directly into a single crop at the display density, with a 3 MiB limit on its RGBA pixel buffer. Dismissing the preview cancels the render and clears that buffer.
+
 The Orca plugin embeds the SSH launcher and matching service built from the same checkout. The build rejects bundle inputs outside the checkout and embeds SHA-256 digests for both assets. The worker verifies the embedded assets before launching them, and the host launcher verifies the server payload digest before executing it. Managed remote transport errors are fixed messages without remote output, paths or tokens.
 
 ## VS Code extension

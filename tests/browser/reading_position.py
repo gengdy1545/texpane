@@ -81,6 +81,8 @@ def exercise(project: Path, _state: Path, shots: Path, host: HostClient, lines: 
                 (word["yMin"] + word["yMax"]) / (2 * word["height"])
             )
             before = len(host.state()["rpc"])
+            # Two independent click events must not synthesize a SyncTeX double-click.
+            page.mouse.click(x, y)
             page.mouse.click(x, y)
             page.click("#zoomInBtn")
             page.wait_for_timeout(300)

@@ -6,7 +6,7 @@ import { assertNoMachinePaths, assertReleaseInputs } from './build-guard.mjs';
 import { bundledDependencies, thirdPartyNotices } from './notices.mjs';
 import { root } from './vscode-layout.mjs';
 
-import { pdfAssetsScript, pdfjsCspPlugin } from './pdfjs-build.mjs';
+import { pdfAssetsScript, pdfjsCspPlugin, pdfStylesheet } from './pdfjs-build.mjs';
 
 export const PDF_CSP_NOTICE =
   'PDF.js modified for the VS Code webview CSP: disabled dynamic compilation and feature probes.';
@@ -62,7 +62,7 @@ export async function buildVscode(options = {}) {
   assertReleaseInputs(metafiles, baseRoot);
 
   const stylesheet = path.join(outDir, 'preview.css');
-  await fs.copyFile(path.join(sourceDir, 'webview', 'preview.css'), stylesheet);
+  await pdfStylesheet(baseRoot, path.join(sourceDir, 'webview', 'preview.css'), stylesheet);
 
   const dependencies = bundledDependencies(metafiles, baseRoot);
   const notices = await thirdPartyNotices({

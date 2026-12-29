@@ -68,6 +68,9 @@ Defaults are an auto-detected main file, `pdflatex` and **On save**. **Auto** wa
 - **Go to source** (T with a crosshair) finds the source at your reading position. In narrow panels only the icon is shown. Both location buttons appear once the project has SyncTeX data and compilation is enabled.
 - Page indicator, zoom out, zoom level, zoom in and fit to width. Click the zoom level to reset to 100%.
 - **Refresh PDF** reloads the existing PDF at the current position.
+- **Find in PDF** searches the compiled text. Focus the preview and press **Ctrl+F** or **Cmd+F**. Press **Enter** or **Shift+Enter** to move through matches. Drag over PDF text to select and copy it.
+- **Bookmarks and outline** opens the embedded outline and temporary page bookmarks. Reloading the PDF clears temporary bookmarks. In narrow panels, open **PDF tools** (the three dots).
+- **Back to previous view** or **Alt+Left** restores the position and zoom after a jump. Hover over a linked citation or cross-reference to preview the destination, then click to follow it. Only links within the PDF are active.
 
 Hold Ctrl or ⌘ while scrolling to zoom around the pointer. Click the zoom percentage to restore 100%.
 

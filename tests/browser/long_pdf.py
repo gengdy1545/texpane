@@ -88,6 +88,10 @@ def exercise(project: Path, _state: Path, shots: Path, host: HostClient, _meta: 
                 # Pages rendered must be a small window, never the whole document.
                 limit = max_pages if max_pages is not None else 8
                 assert len(alloc) <= limit, f"{label}: {len(alloc)} canvases allocated: {[c['page'] for c in alloc]}"
+                layers = page.locator('.pdf-layers').evaluate_all(
+                    "els => els.map(el => Number(el.closest('.pdf-page').dataset.page))"
+                )
+                assert layers and set(layers).issubset({c['page'] for c in alloc}), (label, layers)
                 return alloc
 
             def viewport():

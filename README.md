@@ -16,6 +16,7 @@ A lightweight LaTeX extension for **Orca** and **VS Code** with live PDF preview
 ## Features
 
 - **Live PDF preview** updates on save and keeps the last successful build visible if compilation fails.
+- **PDF reading tools** let you copy text, search the document, browse bookmarks and preview linked citations and equations before jumping.
 - **Two-way SyncTeX** finds the PDF position for a source line. Double-click the PDF to jump back, even across included files.
 - **Remote development** runs TeX where your files live through Orca managed SSH or VS Code Remote SSH.
 - **Project management** lets you switch projects, choose a main file and engine, and navigate the document outline.

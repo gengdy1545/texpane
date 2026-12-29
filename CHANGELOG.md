@@ -1,5 +1,17 @@
 # Change log
 
+## 0.2.4
+
+### Orca
+
+- Select, copy and search text in the PDF preview. Use the embedded outline and temporary page bookmarks to navigate long documents.
+- Hover over a citation, equation, figure or section link to preview its destination. Click to follow it, then use **Back** or **Alt+Left** to restore the previous position and zoom.
+- Read numbered references at a larger size in two-column papers. The preview uses the display's pixel density and releases its canvas when dismissed.
+
+### VS Code
+
+- The shared PDF preview adds text selection, search, internal links, reference previews, navigation history and bookmarks. In narrow panes, open **PDF tools** to access the controls.
+
 ## 0.2.3
 
 ### Orca

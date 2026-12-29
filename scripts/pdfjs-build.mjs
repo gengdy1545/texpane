@@ -1,6 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+// Ship the shared layers and controls inside each host's existing offline stylesheet.
+export async function pdfStylesheet(root, hostCss, output) {
+  const styles = await Promise.all(
+    [hostCss, path.join(root, 'packages/editor/src/pdf-reader.css')].map(file => fs.readFile(file, 'utf8'))
+  );
+  await fs.writeFile(output, styles.join('\n'));
+}
+
 // The pinned PDF.js build has two dynamic-code probes and an optional PostScript JIT.
 // Keep the interpreter and fail the build if an upgrade changes these call sites.
 // Shared by the Orca editor and VS Code webview so one dependency bump cannot leave a host behind.

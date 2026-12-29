@@ -52,6 +52,7 @@ const editorHost = byId<HTMLElement>('editorHost');
 const splitter = byId<HTMLElement>('splitter');
 const pdfContainer = byId<HTMLElement>('pdfContainer');
 const pdfFallback = byId<HTMLElement>('pdfFallback');
+const pdfTools = byId<HTMLElement>('pdfTools');
 const pageIndicator = byId<HTMLElement>('pageIndicator');
 const zoomLabel = byId<HTMLElement>('zoomLabel');
 const zoomOutBtn = byId<HTMLButtonElement>('zoomOutBtn');
@@ -465,7 +466,7 @@ function handleViewerStatus(status: PdfStatus): void {
 }
 
 function createViewer(): void {
-  if (!pdfContainer || !orcaApi) return;
+  if (!pdfContainer || !pdfTools || !orcaApi) return;
   pdfContainer.setAttribute('aria-busy', 'true');
   viewer = new PdfViewer(
     pdfContainer,
@@ -475,6 +476,7 @@ function createViewer(): void {
     },
     {
       locale: orcaApi.locale,
+      tools: pdfTools,
       assets: pdfAssets,
       highlightDurationMs: 1500
     }
@@ -615,7 +617,7 @@ async function startPdfLoad(rev: string, force = false): Promise<void> {
     const bytes = await fetchRevisionBytes(rev, seq);
     if (seq !== pdfLoadSeq || disposed || !viewer || !bytes) return;
     const initial = pendingPreview;
-    await viewer.loadBytes(bytes, initial?.rev === rev ? initial.viewport : true);
+    await viewer.loadBytes(bytes, initial?.rev === rev ? initial.viewport : undefined);
     if (seq !== pdfLoadSeq || disposed) return;
     const status = viewer.getState();
     if (status.error) {
@@ -1292,34 +1294,6 @@ function wireUi(): void {
   };
   reverseSyncBtn?.addEventListener('click', returnToSource);
   reverseSyncCompactBtn?.addEventListener('click', returnToSource);
-  // Orca can emit two detail-1 clicks instead of a native dblclick. Native
-  // detail-2 clicks go through PdfViewer only. Single clicks never jump.
-  let previousClick: (ReadingPosition & { time: number; load: number }) | undefined;
-  pdfContainer?.addEventListener('click', event => {
-    const last = previousClick;
-    previousClick = undefined;
-    if (event.detail !== 1 || !(event.target instanceof Element)) return;
-    const page = event.target.closest<HTMLElement>('.pdf-page');
-    if (!page || !viewer) return;
-    const rect = page.getBoundingClientRect();
-    const { zoom } = viewer.getState();
-    const point = {
-      page: Number(page.dataset.page),
-      x: (event.clientX - rect.left) / zoom,
-      y: (event.clientY - rect.top) / zoom
-    };
-    if (
-      last &&
-      last.load === pdfLoadSeq &&
-      last.page === point.page &&
-      event.timeStamp - last.time <= 400 &&
-      Math.hypot(last.x - point.x, last.y - point.y) * zoom <= 5
-    ) {
-      void runReverseSync(point);
-    } else {
-      previousClick = { ...point, load: pdfLoadSeq, time: event.timeStamp };
-    }
-  });
   compileBtn?.addEventListener('click', () => {
     if (lastState?.compile.running || lastState?.compile.queued) void stopProject();
     else void compileProject();

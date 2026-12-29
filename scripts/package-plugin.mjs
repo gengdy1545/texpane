@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { serverBuildOptions } from './build.mjs';
 import { assertNoMachinePaths, assertReleaseInputs } from './build-guard.mjs';
 import { bundledDependencies, thirdPartyNotices } from './notices.mjs';
-import { pdfResources, pdfjsCspPlugin } from './pdfjs-build.mjs';
+import { pdfResources, pdfjsCspPlugin, pdfStylesheet } from './pdfjs-build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pluginRoot = path.join(root, 'plugin');
@@ -178,7 +178,11 @@ export async function buildPlugin(options = {}) {
   assertReleaseInputs(metafiles, root);
   await assertSafeInputs(root, metafiles);
   await fs.copyFile(path.join(pluginRoot, 'src/editor/index.html'), path.join(target, 'editor/index.html'));
-  await fs.copyFile(path.join(pluginRoot, 'src/editor/editor.css'), path.join(target, 'editor/editor.css'));
+  await pdfStylesheet(
+    root,
+    path.join(pluginRoot, 'src/editor/editor.css'),
+    path.join(target, 'editor/editor.css')
+  );
   await assertNoMachinePaths(
     [
       path.join(target, 'worker.mjs'),

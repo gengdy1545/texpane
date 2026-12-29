@@ -1651,6 +1651,9 @@ def run_flow(project: Path, state_dir: Path, shots: Path, host: HostClient, meta
                             if (pixels[i+3] && pixels[i] < 160) ink++;
                         return ink > 300 && ink < c.width * c.height / 10;
                     }""", timeout=15000)
+                    target_page.wait_for_function("""() =>
+                        document.querySelector('.pdf-text')?.textContent.includes('中文字形渲染测试')
+                    """, timeout=15000)
                     flow.shot(target_page, "05-cjk.png")
                     log("CJK_OK XeLaTeX Chinese-only canvas has rendered ink")
                 else:
