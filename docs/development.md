@@ -55,7 +55,7 @@ The trace omits workspace identifiers, paths, host names and project content. A 
 ## Project isolation checks
 
 - **Core and host tests** use temporary project trees, delayed saves and simulated TeX tools. The Windows executable test simulates the Windows PATH and suffix rules on the test runner.
-- **Chromium tests** load the packaged Orca editor in a simulated host. Real TeX builds exercise SyncTeX, reading position, high zoom, bounded rendering across 40 pages and preview replacement after a rebuild. Remote tests use a real loopback workspace service with simulated SSH discovery and transport.
+- **Chromium tests** load the packaged Orca editor in a simulated host. Real TeX builds exercise SyncTeX, reading position, high zoom, bounded rendering across 40 pages and preview replacement after a rebuild. A 20-page article with `hyperref` exercises copying, search, internal links, two-column citation previews, canvas cleanup, navigation history, bookmarks and viewport restoration after refresh. Remote tests use a real loopback workspace service with simulated SSH discovery and transport.
 - **Orca tests** run the built worker and editor with a simulated host. Switch to another project with an identical `main.tex` and back. Check that the original tab loses its build controls and PDF while the other project is selected. Verify native SSH cancellation and background workspace recovery separately on desktop.
 - **VS Code desktop** checks need an isolated profile. Open two trusted sample folders, enable compilation in both, set one to **On save** and the other to **Manual**, hide the sidebar and reload the window. Save one edit per folder before invoking any TeXPane command. Only the first folder should build, exactly once.
 

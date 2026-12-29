@@ -110,7 +110,7 @@ export function textItemBox(item: TextItemLike, viewportTransform: ArrayLike<num
  * and malformed items are skipped.
  */
 export function extractTextBoxes(
-  items: readonly TextItemLike[],
+  items: readonly (TextItemLike | { type: string })[],
   viewportTransform: ArrayLike<number>,
   options: { maxItems?: number } = {}
 ): TextBox[] {
@@ -118,7 +118,9 @@ export function extractTextBoxes(
   const boxes: TextBox[] = [];
   if (!readMatrix(viewportTransform)) return boxes;
   for (let i = 0; i < items.length && i < limit; i++) {
-    const box = textItemBox(items[i] as TextItemLike, viewportTransform);
+    const item = items[i];
+    if (!item || !('str' in item)) continue;
+    const box = textItemBox(item, viewportTransform);
     if (box) boxes.push(box);
   }
   return boxes;

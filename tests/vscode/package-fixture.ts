@@ -105,6 +105,8 @@ export async function createVscodeFixture(options: { pdfCsp?: 'valid' | 'changed
       ].join('\n')
     );
     await writeFile(path.join(root, 'vscode', 'src', 'webview', 'preview.css'), 'body { color: #222; }\n');
+    await mkdir(path.join(root, 'packages/editor/src'), { recursive: true });
+    await writeFile(path.join(root, 'packages/editor/src/pdf-reader.css'), '.pdf-text { color: transparent; }\n');
 
     const pdfRoot = path.join(root, 'node_modules', 'pdfjs-dist');
     await mkdir(path.join(pdfRoot, 'build'), { recursive: true });

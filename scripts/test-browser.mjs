@@ -13,6 +13,7 @@ const flows =
         ['tests/browser/remote_flow.py'],
         ['tests/browser/long_pdf.py'],
         ['tests/browser/reading_position.py'],
+        ['tests/browser/pdf_reader.py'],
         ['benchmarks/pdf.py', '--check']
       ];
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };

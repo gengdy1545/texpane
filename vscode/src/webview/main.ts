@@ -211,7 +211,7 @@ function handleSyncToSource(page: number, x: number, y: number): void {
 }
 
 function createViewer(): void {
-  if (!pdfContainer) return;
+  if (!pdfContainer || !pdfTools) return;
   viewer = new PdfViewer(
     pdfContainer,
     {
@@ -220,6 +220,7 @@ function createViewer(): void {
     },
     {
       locale,
+      tools: pdfTools,
       assets: pdfAssets,
       highlightDurationMs: 1800
     }
@@ -333,7 +334,7 @@ async function handleLoadComplete(rev: string, size: number): Promise<void> {
     return;
   }
   try {
-    await target.loadBytes(bytes, true);
+    await target.loadBytes(bytes);
   } catch {
     if (seq === receiveSeq) {
       loadedRev = null;

@@ -1,0 +1,272 @@
+/* Shared by both preview hosts. The page raster remains the only visible text. */
+.hiddenCanvasElement {
+  display: none;
+}
+.pdf-pane {
+  position: relative;
+  --reader-bg: var(--tp-panel, var(--panel));
+  --reader-border: var(--tp-border, var(--border));
+  --reader-hover: var(--tp-hover, var(--orca-accent));
+  --reader-accent: var(--tp-accent, var(--accent));
+  --reader-muted: var(--tp-muted, var(--muted));
+}
+
+.pdf-layers,
+.pdf-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  overflow: clip;
+}
+.pdf-text {
+  --scale-factor: 1;
+  --scale-round-x: 0.01px;
+  --scale-round-y: 0.01px;
+  text-align: initial;
+  line-height: 1;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pdf-text[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.pdf-text[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.pdf-text[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
+}
+.pdf-text :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  transform-origin: 0 0;
+  cursor: text;
+}
+.pdf-text ::selection {
+  color: transparent;
+  background: rgba(55, 132, 255, 0.33);
+}
+.pdf-text br::selection {
+  background: transparent;
+}
+.pdf-text mark {
+  background: rgba(255, 208, 0, 0.47);
+  color: transparent;
+  border-radius: 1px;
+}
+.pdf-text mark.current {
+  background: rgba(255, 125, 0, 0.62);
+  outline: 1px solid #db7100;
+}
+.pdf-link {
+  position: absolute;
+  padding: 0;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  border-radius: 1px;
+}
+.pdf-link:is(:hover, :focus-visible) {
+  background: rgba(37, 111, 225, 0.17);
+  outline: 1px solid rgba(37, 111, 225, 0.6);
+}
+.pdf-hover,
+.pdf-outline {
+  border-radius: 7px;
+  background: var(--reader-bg);
+  border: 1px solid var(--reader-border);
+  box-shadow: 0 5px 18px #0003;
+  font-size: 12px;
+}
+.pdf-hover {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 7px 7px;
+}
+.pdf-hover-crop {
+  position: relative;
+  overflow: hidden;
+  background: white;
+  margin-top: 5px;
+  border-radius: 3px;
+}
+.pdf-hover canvas {
+  display: block;
+}
+.pdf-hover-reference {
+  padding-block: 8px;
+}
+.pdf-hover-focus {
+  position: absolute;
+  background: rgba(55, 132, 255, 0.12);
+  border-left: 3px solid #2272cc;
+  border-radius: 3px;
+  mix-blend-mode: multiply;
+}
+.pdf-hover-reference .pdf-hover-focus {
+  inset: 0;
+}
+.pdf-hover-tick {
+  position: absolute;
+  left: 1px;
+  width: 4px;
+  height: 10px;
+  background: #2272cc;
+  border-radius: 1px;
+}
+
+.pdf-tools,
+.pdf-actions,
+.pdf-find,
+.pdf-menu,
+.pdf-outline-header,
+.pdf-outline-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.pdf-tools .pdf-more {
+  display: none;
+}
+.pdf-tools .icon-btn[aria-expanded='true'] {
+  background: var(--reader-hover);
+}
+.pdf-menu,
+.pdf-find {
+  background: var(--reader-bg);
+  border-bottom: 1px solid var(--reader-border);
+  flex: none;
+  padding: 4px 8px;
+  justify-content: flex-end;
+  font-size: 12px;
+}
+.pdf-find input {
+  flex: 1;
+  min-width: 0;
+  max-width: 360px;
+  border-radius: 4px;
+  border: 1px solid var(--reader-border);
+  padding: 4px 7px;
+  font: inherit;
+  color: inherit;
+  background: var(--tp-bg, var(--editor-bg));
+}
+.pdf-find-status {
+  color: var(--reader-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  overflow: hidden;
+  max-width: 35%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pdf-panel {
+  position: relative;
+  height: 0;
+  flex: none;
+  z-index: 10;
+}
+.pdf-outline {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: min(335px, calc(100% - 14px));
+  max-height: min(60vh, 480px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+}
+.pdf-outline-header {
+  justify-content: space-between;
+  position: sticky;
+  top: -5px;
+  background: var(--reader-bg);
+  padding: 3px 0;
+  border-bottom: 1px solid var(--reader-border);
+}
+.pdf-outline-title {
+  font-weight: 600;
+  padding: 8px 7px 4px;
+}
+.pdf-tree {
+  color: var(--reader-muted);
+  padding: 0 6px 4px;
+  overflow-wrap: anywhere;
+}
+.pdf-outline button:not(.icon-btn) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  appearance: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: none;
+  font: inherit;
+  border: 0;
+  border-radius: 4px;
+  color: var(--tp-fg, var(--fg));
+  padding: 6px 7px;
+  cursor: pointer;
+}
+.pdf-outline button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.pdf-outline button:hover:not(:disabled) {
+  background: var(--reader-hover);
+}
+.pdf-find input:focus,
+.pdf-outline button:focus-visible,
+.pdf-container:focus-visible {
+  outline: 2px solid var(--reader-accent);
+  outline-offset: -2px;
+}
+.pdf-outline-group {
+  padding-left: 12px;
+  margin-left: 9px;
+  border-left: 1px solid var(--reader-border);
+}
+.pdf-outline-row .icon-btn {
+  min-width: 18px;
+  width: 18px;
+  padding: 0;
+}
+.pdf-outline-row .icon-btn[aria-expanded='false'] svg {
+  transform: rotate(-90deg);
+}
+.pdf-outline-row > button:only-child {
+  margin-left: 20px;
+}
+.pdf-saved:not(:empty) {
+  border-bottom: 1px solid var(--reader-border);
+}
+
+.preview-app {
+  container-type: inline-size;
+}
+@container (max-width:455px) {
+  .pdf-tools .pdf-more {
+    display: inline-flex;
+  }
+  .pdf-tools .pdf-actions {
+    display: none;
+  }
+}
+@container (max-width:335px) {
+  .pdf-tools ~ .page-indicator {
+    display: none;
+  }
+}
+@container (max-width:280px) {
+  .pdf-tools ~ .zoom-label {
+    display: none;
+  }
+}

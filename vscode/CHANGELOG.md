@@ -1,5 +1,11 @@
 # TeXPane for VS Code
 
+## 0.2.4
+
+- Select and copy PDF text, search across pages and navigate the PDF outline. Add temporary bookmarks for the current build.
+- Preview citations and cross-references on hover. Follow an internal link and use **Alt+Left** to return to your previous view.
+- Find the reading controls under **PDF tools** when the preview pane is narrow.
+
 ## 0.2.3
 
 - This release fixes managed SSH connections in Orca. VS Code features and settings are unchanged.

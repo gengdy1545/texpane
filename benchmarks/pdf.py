@@ -13,13 +13,16 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-HTML = """<!doctype html><style>
+HTML = """<!doctype html><link rel="stylesheet" href="/pdf-reader.css"><style>
 body { margin: 0 }
 #pdf { position: relative; height: 800px; overflow: auto; padding: 0 16px;
        display: flex; flex-direction: column; align-items: safe center; gap: 12px }
 .pdf-page { position: relative; flex: none }
-</style><div id="pdf"></div><script src="/viewer.js"></script>
+</style><section class="pdf-pane"><div id="tools" hidden></div><div id="pdf"></div></section><script src="/viewer.js"></script>
 <script>
+function createViewer(root) {
+  return new benchmark.PdfViewer(root, {onStatus() {}, onSyncToSource() {}}, {tools: document.querySelector('#tools')});
+}
 async function loadFixture(viewer) {
   const response = await fetch('/fixture.pdf', {cache: 'no-store'});
   await viewer.loadBytes(new Uint8Array(await response.arrayBuffer()));
@@ -28,7 +31,7 @@ async function loadFixture(viewer) {
 
 MEASURE = """async () => {
   const root = document.querySelector('#pdf');
-  const viewer = new benchmark.PdfViewer(root, {onStatus() {}, onSyncToSource() {}});
+  const viewer = createViewer(root);
   const backingBytes = () => Array.from(root.querySelectorAll('canvas')).reduce(
     (total, canvas) => total + canvas.width * canvas.height * 4, 0);
   let peakBytes = 0;
@@ -104,7 +107,7 @@ def check_landscape_page(page):
     # Jump before the last page has been measured. The target is centered on that page.
     result = page.evaluate("""async () => {
       const root = document.querySelector('#pdf');
-      const viewer = new benchmark.PdfViewer(root, {onStatus() {}, onSyncToSource() {}});
+      const viewer = createViewer(root);
       await loadFixture(viewer);
       if (viewer.getState().error) throw Error(viewer.getState().error);
       const first = root.querySelector('.pdf-page');
@@ -157,6 +160,7 @@ def main():
                              "export {PdfViewer} from './packages/editor/src/pdf-viewer.ts';")
         browser = pw.chromium.launch(executable_path=os.getenv("TEXPANE_CHROMIUM"))
         site = Path(tmp)
+        (site / "pdf-reader.css").write_bytes((ROOT / "packages/editor/src/pdf-reader.css").read_bytes())
         (site / "index.html").write_text(HTML, encoding="utf-8")
         with serve(site) as url:
             if options.check:

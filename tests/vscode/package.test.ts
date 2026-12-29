@@ -206,7 +206,9 @@ describe('VS Code build and official vsce packaging', () => {
     expect(preview).not.toContain(font);
     expect(preview).not.toContain('new Function(');
     expect(preview).toContain('WorkerMessageHandler');
-    expect(await readFile(path.join(dist, 'preview.css'), 'utf8')).toBe('body { color: #222; }\n');
+    expect(await readFile(path.join(dist, 'preview.css'), 'utf8')).toBe(
+      'body { color: #222; }\n\n.pdf-text { color: transparent; }\n'
+    );
 
     const notices = await readFile(path.join(dist, 'THIRD_PARTY_NOTICES.txt'), 'utf8');
     expect(notices).toContain('TeXPane third-party notices');
