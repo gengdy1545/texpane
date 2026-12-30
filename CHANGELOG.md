@@ -1,5 +1,18 @@
 # Change log
 
+## 0.2.5 (Unreleased)
+
+### Orca
+
+- Copied PDF text now matches the words you drag across. Selection follows the visible letters in justified text and in every embedded font.
+- Dragging past the end of a line or into a margin keeps the current line and column instead of selecting distant paragraphs.
+- A PDF selection survives scrolling. Copying across many pages includes every selected page, and **Shift**-click extends the selection.
+- Overlapping highlights keep an even color.
+
+### VS Code
+
+- The shared PDF preview includes the same selection and copy fixes.
+
 ## 0.2.4
 
 ### Orca

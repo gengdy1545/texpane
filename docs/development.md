@@ -74,6 +74,8 @@ Require the following GitHub Actions checks on the default branch. Keep these na
 
 Use `gh pr checks NUMBER` to locate the run. For a failed attempt, inspect `gh run view RUN_ID --attempt N` and the job annotations. If no step started and GitHub reports that a hosted runner could not be acquired, retry failed jobs with `gh run rerun RUN_ID --failed`. A cancellation alone can also mean a newer commit superseded the run. For an executed test failure, inspect `gh run view RUN_ID --log-failed` and the browser screenshots, then reproduce the failing suite before retrying. Keep every required check enabled.
 
+The PDF reader suite compares copied text with word positions that Poppler or PyMuPDF reads from the same PDF. A selection that only agrees with the browser can still disagree with the page. It covers justified text, font styles, two columns below a full-width line, page margins, rotated text, search marks, links, the context menu, autoscroll and pages that leave the viewport. `benchmarks/pdf.py --check` fails if dragging over a dense page triggers layout or adds elements.
+
 The search suite uses synthetic source in the packaged editor. It checks case, whole words, regex errors, navigation and wraparound, multi-selection, single and bulk replacement, undo, focus and read-only behavior. The narrow layout check measures the controls and checks host colors in both themes. The screenshots are diagnostic evidence, without pixel comparisons.
 
 ### Release checklist

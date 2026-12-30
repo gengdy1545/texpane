@@ -12,6 +12,8 @@ The output reports serialized state bytes, elapsed milliseconds and `.tex` reads
 
 Set up [Chromium and Playwright](../docs/development.md) and run `npm run bench:pdf`. The script bundles the shared viewer and serves generated 20-, 200- and 500-page PDFs over loopback to Chromium. It measures time to the first painted reference pixel, load completion and the 95th percentile frame interval across 36 wheel events. The largest sampled and final canvas storage estimates use four bytes per pixel. Frames are sampled until first paint and during the wheel sequence. They exclude PDF.js caches, browser memory and GPU buffers.
 
-Run `npm run bench:pdf -- --check` to verify that the first page renders before the entire document is measured and that an immediate jump to a landscape page uses its actual dimensions.
+The last record drags over a page with 4,000 separately positioned words. It reports the time until the text can be selected, main thread and script time per pointer move, layouts and added elements. Main thread time includes painting the highlight.
+
+Run `npm run bench:pdf -- --check` to verify that the first page renders before the entire document is measured and that an immediate jump to a landscape page uses its actual dimensions. The check also requires that dragging over the dense page causes no layout and adds no elements.
 
 Use `npm run bench:pdf -- --extra-mib 50` or `100` to add an unused stream to each PDF. This isolates transfer and parsing overhead. Image decoding and complex typography need separate tests.

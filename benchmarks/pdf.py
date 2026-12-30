@@ -74,16 +74,24 @@ MEASURE = """async () => {
 }"""
 
 
-def document(pages, extra_mib, *, landscape_last=False):
-    """Generate a real PDF with distinct page objects and optional embedded data."""
+def dense_text(columns=40, rows=100):
+    """Position every word separately, like a dense table or plot. PDF.js cannot merge them."""
+    words = (f"1 0 0 1 {20 + x*14} {780 - y*7.5:g} Tm (w{(x*y) % 100:02}) Tj"
+             for y in range(rows) for x in range(columns))
+    return ("BT /F1 5 Tf\n" + "\n".join(words) + "\nET\n").encode()
+
+
+def document(pages, extra_mib, *, landscape_last=False, text=b""):
+    """Generate a real PDF with distinct page objects and optional text or embedded data."""
     refs = " ".join(f"{i+4} 0 R" for i in range(pages))
-    ops = b"1 0 0 rg 30 680 100 100 re f\n"
+    ops = text or b"1 0 0 rg 30 680 100 100 re f\n"
     objects = [
         b"<</Type/Catalog/Pages 2 0 R>>",
         f"<</Type/Pages/Count {pages}/Kids [{refs}]>>".encode(),
         f"<</Length {len(ops)}>>\nstream\n".encode() + ops + b"endstream",
     ]
-    objects.extend([b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<<>>/Contents 3 0 R>>"] * pages)
+    objects.extend([b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 3 0 R"
+                    b"/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>"] * pages)
     if landscape_last:
         objects[-1] = objects[-1].replace(b"600 800", b"900 700")
     if extra_mib:
@@ -128,6 +136,46 @@ def check_landscape_page(page):
     assert result["geometry"] == [50, 50, 10, 10], result
 
 
+def measure_selection(page, moves=120):
+    """Drag over a page with 4,000 separate words and report main thread work per move."""
+    page.evaluate("""async () => {
+      const start = performance.now();
+      window.viewer = createViewer(document.querySelector('#pdf'));
+      await loadFixture(viewer);
+      if (viewer.getState().error) throw Error(viewer.getState().error);
+      while (!document.querySelector('.pdf-text span')) await new Promise(requestAnimationFrame);
+      window.textMs = performance.now() - start;
+    }""")
+    page.wait_for_timeout(300)
+    nodes = "document.querySelectorAll('.pdf-text *').length"
+    box = page.locator(".pdf-page").first.bounding_box()
+    before = page.evaluate(nodes)
+    session = page.context.new_cdp_session(page)
+    session.send("Performance.enable")
+
+    def metrics():
+        return {entry["name"]: entry["value"] for entry in session.send("Performance.getMetrics")["metrics"]}
+
+    page.mouse.move(box["x"] + 60, box["y"] + 60)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 80, box["y"] + 70)
+    start = metrics()
+    for i in range(moves):
+        # Sweep over words, line ends and the page margins.
+        page.mouse.move(box["x"] + box["width"] * (i * 7 % 100) / 100, box["y"] + 80 + i * 4)
+    end = metrics()
+    page.mouse.up()
+    selected = page.evaluate("getSelection().toString().length")
+    result = {"spans": page.evaluate("document.querySelectorAll('.pdf-text span').length"),
+              "textMs": round(page.evaluate("textMs")), "selected": selected,
+              "layouts": end["LayoutCount"] - start["LayoutCount"],
+              "addedNodes": page.evaluate(nodes) - before}
+    for key, name in (("taskMsPerMove", "TaskDuration"), ("scriptMsPerMove", "ScriptDuration")):
+        result[key] = round((end[name] - start[name]) * 1000 / moves, 2)
+    page.evaluate("viewer.destroy()")
+    return result
+
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -149,7 +197,7 @@ def serve(directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--extra-mib", type=int, choices=(0, 50, 100), default=0)
-    parser.add_argument("--check", action="store_true", help="Test a jump to a deferred landscape page")
+    parser.add_argument("--check", action="store_true", help="Verify deferred layout and selection work without timings")
     options = parser.parse_args()
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         script = Path(tmp) / "viewer.js"
@@ -170,6 +218,15 @@ def main():
                 check_landscape_page(page)
                 page.close()
                 print("Verified early layout and SyncTeX geometry on a deferred landscape page.")
+                (site / "fixture.pdf").write_bytes(document(1, 0, text=dense_text()))
+                page = browser.new_page(viewport={"width": 760, "height": 800})
+                page.goto(url)
+                result = measure_selection(page)
+                page.close()
+                assert result["spans"] >= 4000 and result["selected"] > 1000, result
+                # A layout or DOM change per move is what makes dragging slow on dense pages.
+                assert result["layouts"] == 0 and result["addedNodes"] == 0, result
+                print("Verified text selection on a dense page without layout or DOM changes.")
             else:
                 for count in (20, 200, 500):
                     page = browser.new_page(viewport={"width": 760, "height": 800})
@@ -177,6 +234,11 @@ def main():
                     page.goto(url)
                     print(json.dumps({"pages": count, "bytes": size, **page.evaluate(MEASURE)}), flush=True)
                     page.close()
+                (site / "fixture.pdf").write_bytes(document(1, 0, text=dense_text()))
+                page = browser.new_page(viewport={"width": 760, "height": 800})
+                page.goto(url)
+                print(json.dumps(measure_selection(page)), flush=True)
+                page.close()
         browser.close()
 
 

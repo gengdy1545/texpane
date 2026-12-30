@@ -3,7 +3,7 @@ import { pageRuns, type PageText } from './pdf-page-text.js';
 
 interface SearchOptions {
   pageCount: number;
-  text(number: number): Promise<PageText | undefined>;
+  text(number: number): Promise<PageText | null | undefined>;
   highlight(pattern: RegExp | null, hit: SearchHit | null): void;
   status(value: string, enabled: boolean): void;
   empty: string;

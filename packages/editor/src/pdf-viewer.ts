@@ -848,7 +848,7 @@ export class PdfViewer {
   }
 
   private handleClick(event: MouseEvent): void {
-    if (event.detail > 1 || window.getSelection()?.isCollapsed === false) return;
+    if (event.detail > 1) return;
     const point = this.clickPosition(event);
     if (!point) return;
     this.readingPositionToken++;
@@ -858,7 +858,6 @@ export class PdfViewer {
   private handleDoubleClick(event: MouseEvent): void {
     const point = this.clickPosition(event);
     if (!point) return;
-    window.getSelection()?.removeAllRanges();
     this.callbacks.onSyncToSource(point.page, point.x, point.y);
   }
 

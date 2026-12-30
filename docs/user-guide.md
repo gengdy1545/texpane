@@ -46,7 +46,7 @@ Expand the arrow beside the search field to replace one match or all matches. Re
 
 Click inside the preview to use these shortcuts. In a narrow pane, open **PDF tools** (the three dots) for the same toolbar controls.
 
-- Drag over text and press **Cmd+C** or **Ctrl+C** to copy it. Text selection and search depend on the text encoded in the PDF. Scanned images do not have selectable text unless they include a text layer.
+- Drag over text and press **Cmd+C** or **Ctrl+C** to copy it. Hold the pointer at the edge of the preview to scroll while you select, or **Shift**-click to extend the selection, including across pages. Text selection and search depend on the text encoded in the PDF. Scanned images do not have selectable text unless they include a text layer.
 - Choose **Find in PDF** or press **Cmd+F** or **Ctrl+F**. The preview highlights matches as it scans the document. Press **Enter** for the next result, **Shift+Enter** for the previous result and **Esc** to close search.
 - Hover over a linked citation, equation, figure or section number to preview its destination. Click to jump. Use **Back to previous view** or **Alt+Left** to restore the previous position and zoom. The PDF needs internal links, typically supplied by `hyperref`. External URLs stay inactive.
 - Choose **Bookmarks and outline** to navigate the embedded PDF outline. Expand a heading to see its children. **Bookmark this page** adds a temporary shortcut for this PDF revision. Reloading or rebuilding the PDF clears temporary bookmarks and navigation history.
