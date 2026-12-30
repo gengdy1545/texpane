@@ -7,6 +7,9 @@ import { TextLines, type Box } from './pdf-text-lines.js';
 // A one-letter query on an unusually dense page can produce thousands of matches.
 // Limit markup while keeping every result reachable by the next/previous controls.
 const HIGHLIGHTS_PER_BATCH = 2000;
+// Chromium on Linux can round glyph advances to whole pixels. Lay the text out this much larger
+// and scale it back, so the rounding cannot move a character away from its glyph.
+const TEXT_SCALE = 16;
 // PDF.js starts a new run at wider gaps. A larger correction means that glyphs are missing.
 const MAX_WORD_SPACING_EM = 0.6;
 
@@ -85,6 +88,7 @@ export class PdfLayers {
     this.root.style.height = viewport.height + 'px';
     this.scale(zoom);
     this.text.className = 'pdf-text';
+    this.text.style.setProperty('--scale-factor', String(TEXT_SCALE));
     this.root.append(this.text);
     wrapper.append(this.root);
     void source
@@ -92,7 +96,7 @@ export class PdfLayers {
         if (this.disposed) return;
         const fonts = new Set(Array.from(document.fonts, font => font.family));
         const task = new TextLayer({
-          viewport,
+          viewport: page.getViewport({ scale: TEXT_SCALE }),
           container: this.text,
           textContentSource: withFonts(content, fonts)
         });

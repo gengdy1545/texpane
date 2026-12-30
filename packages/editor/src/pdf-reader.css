@@ -20,9 +20,9 @@
   overflow: clip;
 }
 .pdf-text {
-  --scale-factor: 1;
   --scale-round-x: 0.01px;
   --scale-round-y: 0.01px;
+  scale: calc(1 / var(--scale-factor));
   text-align: initial;
   line-height: 1;
   -webkit-text-size-adjust: none;
@@ -59,11 +59,11 @@
 .pdf-text mark {
   background: rgb(255, 200, 0);
   color: transparent;
-  border-radius: 1px;
+  border-radius: calc(1px * var(--scale-factor));
 }
 .pdf-text mark.current {
   background: rgb(255, 85, 0);
-  outline: 1px solid rgb(150, 40, 0);
+  outline: calc(1px * var(--scale-factor)) solid rgb(150, 40, 0);
 }
 .pdf-link {
   position: absolute;
