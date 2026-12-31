@@ -1,5 +1,10 @@
 # TeXPane for VS Code
 
+## 0.2.5
+
+- Copied PDF text now matches the words you drag across, including in justified text.
+- Dragging into blank space keeps the current line and column. A selection survives scrolling and includes every selected page.
+
 ## 0.2.4
 
 - Select and copy PDF text, search across pages and navigate the PDF outline. Add temporary bookmarks for the current build.

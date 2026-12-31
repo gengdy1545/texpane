@@ -10,6 +10,17 @@ export function pageRuns(content: PageText) {
   return content.items.filter(item => 'str' in item);
 }
 
+/** The copied form of a page: runs in reading order, with a newline where PDF.js ends a line. */
+export function plainText(content: PageText): { text: string; starts: number[] } {
+  const starts: number[] = [];
+  let text = '';
+  for (const { str, hasEOL } of pageRuns(content)) {
+    starts.push(text.length);
+    text += hasEOL ? str + '\n' : str;
+  }
+  return { text, starts };
+}
+
 /** One source per revision. Only mounted layers retain full page text after extraction. */
 export class PdfPageText {
   private readonly pending = new WeakMap<PDFPageProxy, Promise<PageText>>();

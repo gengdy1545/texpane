@@ -20,9 +20,9 @@
   overflow: clip;
 }
 .pdf-text {
-  --scale-factor: 1;
   --scale-round-x: 0.01px;
   --scale-round-y: 0.01px;
+  scale: calc(1 / var(--scale-factor));
   text-align: initial;
   line-height: 1;
   -webkit-text-size-adjust: none;
@@ -30,6 +30,8 @@
   forced-color-adjust: none;
   user-select: text;
   -webkit-user-select: text;
+  /* Opaque colors in a translucent layer: overlapping runs do not darken each other. */
+  opacity: 0.4;
 }
 .pdf-text[data-main-rotation='90'] {
   transform: rotate(90deg) translateY(-100%);
@@ -49,19 +51,19 @@
 }
 .pdf-text ::selection {
   color: transparent;
-  background: rgba(55, 132, 255, 0.33);
+  background: rgb(90, 153, 255);
 }
 .pdf-text br::selection {
   background: transparent;
 }
 .pdf-text mark {
-  background: rgba(255, 208, 0, 0.47);
+  background: rgb(255, 200, 0);
   color: transparent;
-  border-radius: 1px;
+  border-radius: calc(1px * var(--scale-factor));
 }
 .pdf-text mark.current {
-  background: rgba(255, 125, 0, 0.62);
-  outline: 1px solid #db7100;
+  background: rgb(255, 85, 0);
+  outline: calc(1px * var(--scale-factor)) solid rgb(150, 40, 0);
 }
 .pdf-link {
   position: absolute;
@@ -77,6 +79,7 @@
   outline: 1px solid rgba(37, 111, 225, 0.6);
 }
 .pdf-hover,
+.pdf-notice,
 .pdf-outline {
   border-radius: 7px;
   background: var(--reader-bg);
@@ -90,6 +93,19 @@
   pointer-events: none;
   font-variant-numeric: tabular-nums;
   padding: 5px 7px 7px;
+}
+.pdf-notice {
+  position: absolute;
+  z-index: 12;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 7px 11px;
+  pointer-events: none;
+}
+.pdf-notice:empty {
+  visibility: hidden;
 }
 .pdf-hover-crop {
   position: relative;

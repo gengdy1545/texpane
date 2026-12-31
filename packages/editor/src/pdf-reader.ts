@@ -6,6 +6,7 @@ import type { SearchHit } from './pdf-find.js';
 import { PdfLayers } from './pdf-layers.js';
 import { PdfHover } from './pdf-hover.js';
 import { PdfSearch } from './pdf-search.js';
+import { PdfSelection } from './pdf-selection.js';
 import type { ReadingPosition } from './pdf-position.js';
 import { PdfPageText } from './pdf-page-text.js';
 
@@ -69,6 +70,8 @@ export class PdfReader {
   private readonly panel = box('pdf-panel');
   private readonly outline = box('pdf-outline');
   private readonly saved = box('pdf-saved');
+  private readonly notice = box('pdf-notice');
+  private noticeTimer?: ReturnType<typeof setTimeout>;
   private readonly pin = document.createElement('button');
   private readonly back: HTMLButtonElement;
   private readonly find: HTMLButtonElement;
@@ -76,6 +79,7 @@ export class PdfReader {
   private readonly more: HTMLButtonElement;
   private readonly hover: PdfHover;
   private readonly search: PdfSearch;
+  private readonly selection: PdfSelection;
   private readonly t: (en: string, zh: string) => string;
   private pageNumber = 1;
   private navToken = 0;
@@ -125,12 +129,20 @@ export class PdfReader {
       next,
       button(close, 'close', () => this.toggleFind(false))
     );
+    const text = async (n: number) => {
+      const page = await host.page(n, true);
+      if (!this.suspended && !this.listeners.signal.aborted) return page && this.text.read(page);
+    };
+    this.notice.setAttribute('role', 'status');
+    this.selection = new PdfSelection({
+      container,
+      layers: this.layers,
+      text,
+      copyAgain: () => this.notify(t('The text is ready. Copy again.', '文字已准备好，请再复制一次。'))
+    });
     this.search = new PdfSearch({
       pageCount: doc.numPages,
-      text: async n => {
-        const page = await host.page(n, true);
-        if (page && !this.suspended && !this.listeners.signal.aborted) return this.text.read(page);
-      },
+      text,
       highlight: (pattern, hit) => this.selectHit(pattern, hit),
       status: (value, enabled) => {
         status.textContent = value;
@@ -160,26 +172,8 @@ export class PdfReader {
     title.textContent = t('Document outline', '文档目录');
     this.outline.append(header, this.saved, title);
     this.panel.append(this.outline);
-    container.before(this.menu, this.bar, this.panel);
+    container.before(this.menu, this.bar, this.panel, this.notice);
     const signal = this.listeners.signal;
-    // Avoid pasting invisible, absolutely positioned spans into rich text editors.
-    container.addEventListener(
-      'copy',
-      event => {
-        const selection = window.getSelection();
-        if (
-          !event.clipboardData ||
-          !selection ||
-          selection.isCollapsed ||
-          !container.contains(selection.anchorNode) ||
-          !container.contains(selection.focusNode)
-        )
-          return;
-        event.clipboardData.setData('text/plain', selection.toString().replaceAll('\0', ''));
-        event.preventDefault();
-      },
-      { signal }
-    );
     const pane = container.parentElement!;
     pane.addEventListener(
       'keydown',
@@ -210,6 +204,12 @@ export class PdfReader {
       },
       { signal }
     );
+  }
+
+  private notify(message: string): void {
+    clearTimeout(this.noticeTimer);
+    this.notice.textContent = message;
+    this.noticeTimer = setTimeout(() => (this.notice.textContent = ''), 5000);
   }
 
   private pageLabel(n: number): string {
@@ -250,7 +250,9 @@ export class PdfReader {
       if (!this.searchStarted) this.remember();
       this.searchStarted = true;
     }
-    for (const [number, layer] of this.layers) this.mark(number, layer);
+    this.selection.preserve(() => {
+      for (const [number, layer] of this.layers) this.mark(number, layer);
+    });
     if (hit && this.pendingHit) this.host.visit({ page: hit.page, x: 0, y: 0 });
   }
 
@@ -422,7 +424,7 @@ export class PdfReader {
       follow: dest => void this.follow(dest),
       preview: (dest, link) => this.hover.show(link, () => this.resolve(dest)),
       dismiss: () => this.dismiss(),
-      ready: () => this.mark(number, layer)
+      ready: () => this.selection.preserve(() => this.mark(number, layer))
     });
     this.layers.set(number, layer);
   }
@@ -432,13 +434,16 @@ export class PdfReader {
   }
 
   release(number: number): void {
-    this.layers.get(number)?.destroy();
-    this.layers.delete(number);
+    this.selection.preserve(() => {
+      this.layers.get(number)?.destroy();
+      this.layers.delete(number);
+    });
   }
 
   suspend(suspended: boolean): void {
     this.suspended = suspended;
     if (suspended) this.text.clear();
+    else this.selection.retain();
     this.cancelNavigation();
     this.toggleOutline(false, false);
     this.search.suspend(suspended);
@@ -446,9 +451,11 @@ export class PdfReader {
 
   destroy(): void {
     this.listeners.abort();
+    this.selection.destroy();
     this.suspend(true);
     for (const layer of this.layers.values()) layer.destroy();
     this.layers.clear();
-    for (const el of [this.tools, this.menu, this.bar, this.panel]) el.remove();
+    clearTimeout(this.noticeTimer);
+    for (const el of [this.tools, this.menu, this.bar, this.panel, this.notice]) el.remove();
   }
 }
